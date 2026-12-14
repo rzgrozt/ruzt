@@ -78,7 +78,9 @@ When a service exits or takes a user-mode fault, the kernel closes endpoints des
 
 The block supervisor replaces a failed service and retries a read once. Interrupted writes return an error so the filesystem can recover its transaction. QEMU exercises flushed data across two writable guests, read-only media, queue wrap, driver exit with a write in flight, full memory reclamation and rejection of obsolete endpoints. RuztFS remains in development.
 
-`ruzt-fs` provides the native filesystem operation core and a volatile memory backend. A folder handle scopes lookup and enumeration. File handles preserve identity through rename, and access can be reduced to read-only or write-only. An edit starts against an expected file version and publishes its changes atomically on commit. Conflicting edits return an error. Configurable limits bound objects, edits, file sizes and retained buffer capacities, with fallible allocation. Isolated service integration, the persistent RuztFS format, snapshots and encryption remain ahead.
+`ruzt-fs` provides the native filesystem operation core and a volatile memory backend. A folder handle scopes lookup and enumeration. File handles preserve identity through rename, and access can be reduced to read-only or write-only. An edit starts against an expected file version and publishes its changes atomically on commit. Conflicting edits return an error. Configurable limits bound objects, edits, file sizes and retained buffer capacities, with fallible allocation. The persistent RuztFS format, snapshots and encryption remain ahead.
+
+`filesrv` runs this backend in its own address space. Clients use a granted endpoint for each folder, file or pending edit. The kernel authenticates its badge and copies up to 4 KiB through a client frame. Unanswered replies expire after 100 ms. Pending edits expire after 30 seconds of inactivity. If an RPC times out, check the current version or folder contents before retrying a change. **Restarting this service discards all documents.**
 
 ## Repository layout
 
@@ -92,6 +94,10 @@ The block supervisor replaces a failed service and retries a read once. Interrup
 | [`servers/rootsrv`](servers/rootsrv) | First user-space server |
 | [`servers/consoled`](servers/consoled) | User-space COM1 console service |
 | [`servers/pcid`](servers/pcid) | Read-only PCI bus-zero discovery service |
+| [`servers/filesrv`](servers/filesrv) | Isolated volatile native filesystem service |
+| [`servers/fsprobe`](servers/fsprobe) | Unprivileged filesystem acceptance client used in QEMU |
+| [`crates/ruzt-fs-client`](crates/ruzt-fs-client) | Native client transport and grant handling |
+| [`crates/ruzt-fs-protocol`](crates/ruzt-fs-protocol) | Checked native filesystem request and reply encoding |
 | [`servers/virtioblkd`](servers/virtioblkd) | Isolated modern VirtIO block service |
 | [`crates/ruzt-virtio`](crates/ruzt-virtio) | Safe Rust PCI capability parsing and bounded block queue state |
 | [`crates/ruzt-fs`](crates/ruzt-fs) | Native folder/document operations and volatile memory backend |
@@ -101,7 +107,7 @@ The block supervisor replaces a failed service and retries a read once. Interrup
 From the repository root, run the host tests for the ABI, capability types, x86_64 HAL, and kernel.
 
 ```sh
-cargo test --locked -p ruzt-abi -p ruzt-cap -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel -p ruzt-virtio -p ruzt-fs --lib
+cargo test --locked -p ruzt-abi -p ruzt-cap -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel -p ruzt-virtio -p ruzt-fs -p ruzt-fs-protocol --lib
 ```
 
 Run the kernel-only and ring-3 QEMU tests with the pinned Rust nightly and components in [`rust-toolchain.toml`](rust-toolchain.toml). Install `qemu-system-x86_64`, SeaBIOS, the 4 MiB OVMF firmware, GNU `tar`, and `timeout`.
@@ -129,7 +135,7 @@ GitHub Actions runs both commands on pushes to `main` and on pull requests.
 Run these commands from the repository root with QEMU's GTK display backend installed.
 
 ```sh
-(cd servers && cargo build --locked --target x86_64-unknown-none -p rootsrv -p consoled -p pcid -p virtioblkd)
+(cd servers && cargo build --locked --target x86_64-unknown-none -p rootsrv -p consoled -p pcid -p virtioblkd -p filesrv)
 (cd kernel/ruzt-kernel && cargo build --locked)
 cargo run --locked -p boot-x86_64
 ```

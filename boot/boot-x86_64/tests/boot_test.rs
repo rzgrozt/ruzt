@@ -423,6 +423,7 @@ enum Services {
     FaultingConsole,
     ExitingConsole,
     BlockConsole,
+    FilesystemConsole,
 }
 
 #[test]
@@ -473,6 +474,46 @@ fn test_virtio_block_persists_flushed_writes_across_guests() {
         let tag = if generation == 0 { 0xa5 } else { 0 };
         for (index, byte) in actual.iter().enumerate() { assert_eq!(*byte, pattern[index] ^ tag); }
     }
+}
+
+#[test]
+fn test_native_filesystem_scopes_clients_and_recovers_services() {
+    let temp = tempfile::tempdir().expect("create native filesystem guest");
+    let disk = build_image(
+        temp.path(),
+        "qemu-rootsrv-test",
+        Services::FilesystemConsole,
+    );
+    let serial_path = temp.path().join("native-fs.log");
+    let mut guest = start_guest_with_devices(
+        &disk,
+        &serial_path,
+        &["-machine", "q35", "-cpu", "max", "-smp", "2"],
+    );
+    let serial = wait_for_serial(
+        &mut guest.child,
+        &serial_path,
+        "rootsrv: press Space to test keyboard input",
+        Instant::now() + BOOT_TIMEOUT,
+    );
+    assert_markers(&serial, &[
+        "filesrv: volatile native filesystem ready",
+        "fsprobe: scoped documents, atomic saves, conflicts, rename and read-only grants verified",
+        "rootsrv: native document remained in filesrv after its unprivileged client exited",
+        "rootsrv: frame copy rejected an unmapped source without a partial write",
+        "rootsrv: stalled filesystem reply expired and another client made progress",
+        "rootsrv: abandoned and expired edits released their grants without publishing changes",
+        "rootsrv: revoked client frame returned a bounded error without crashing filesrv",
+        "rootsrv: volatile filesystem restarted with reclaimed memory and obsolete grants rejected",
+        "rootsrv: supervised volatile native filesystem ready",
+    ]);
+    monitor(&mut guest.child, "sendkey spc");
+    wait_for_serial(
+        &mut guest.child,
+        &serial_path,
+        "rootsrv: Space key received",
+        Instant::now() + ACTION_TIMEOUT,
+    );
 }
 
 #[test]
@@ -630,7 +671,15 @@ fn build_firmware_image(
 
     let programs = match services {
         Services::None => &[][..],
-        _ => &["rootsrv", "consoled", "pcid", "virtioblkd"][..],
+        Services::FilesystemConsole => &[
+            "rootsrv",
+            "consoled",
+            "pcid",
+            "virtioblkd",
+            "filesrv",
+            "fsprobe",
+        ][..],
+        _ => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv"][..],
     };
     if !programs.is_empty() {
         let mut build = Command::new(env!("CARGO"));
@@ -646,6 +695,8 @@ fn build_firmware_image(
                 "pcid",
                 "-p",
                 "virtioblkd",
+                "-p",
+                "filesrv",
                 "--target",
                 "x86_64-unknown-none",
                 "--target-dir",
@@ -663,7 +714,16 @@ fn build_firmware_image(
             }
             Services::FaultingConsole => build.args(["--features", "consoled/qemu-fault-test"]),
             Services::ExitingConsole => build.args(["--features", "consoled/qemu-exit-test"]),
-            Services::BlockConsole => build.args(["--features", "rootsrv/qemu-block-test,virtioblkd/qemu-restart-test"]),
+            Services::BlockConsole => build.args([
+                "--features",
+                "rootsrv/qemu-block-test,virtioblkd/qemu-restart-test",
+            ]),
+            Services::FilesystemConsole => build.args([
+                "-p",
+                "fsprobe",
+                "--features",
+                "rootsrv/qemu-fs-test,filesrv/qemu-test",
+            ]),
             _ => &mut build,
         };
         let status = build.status().expect("Failed to build boot services");

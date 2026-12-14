@@ -369,6 +369,14 @@ pub enum CapOp {
     /// Read the invoked PCI device's configuration with read authority.
     /// `arg2` is an aligned byte offset and `arg3` points to a `u32` output.
     ReadDeviceConfig = 37,
+    /// Send a message at `arg2` until the absolute monotonic deadline in `arg3`.
+    /// A waiting receiver wins over an expired deadline. A timed-out sender
+    /// leaves no queued request or installed capability grants.
+    SendUntil = 38,
+    /// Copy a bounded part of a RAM frame without creating a revocable user mapping.
+    /// `arg2` is the frame offset, `arg3` the private user buffer, `arg4` the length,
+    /// and `arg5` selects frame-to-buffer (0) or buffer-to-frame (1).
+    CopyFrame = 39,
 }
 
 /// The interrupt is asserted low. The default is active high.
@@ -768,6 +776,8 @@ mod tests {
         assert_eq!(CapOp::MmioSize as u64, 28);
         assert_eq!(CapOp::OpenBootProgram as u64, 36);
         assert_eq!(CapOp::ReadDeviceConfig as u64, 37);
+        assert_eq!(CapOp::SendUntil as u64, 38);
+        assert_eq!(CapOp::CopyFrame as u64, 39);
     }
 
     #[test]

@@ -28,6 +28,9 @@ const BADGE_OFFSET: usize = offset_of!(CapTransferSlot, badge);
 
 pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> Result<(), ErrorCode> {
     let operation = args.arg1;
+    if operation == CapOp::CopyFrame as u64 {
+        return copy_frame(args);
+    }
     if operation == CapOp::OpenBootProgram as u64 {
         let length = usize::try_from(args.arg3).map_err(|_| ErrorCode::BadMessage)?;
         let mut name = [0u8; 100];
@@ -184,13 +187,16 @@ pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> Resul
     // The scheduler lock is free. The transaction keeps the capability and
     // target valid until the operation commits or registers a wait.
     match capability.cap_type {
-        CapType::Endpoint(id) if args.arg1 == CapOp::Send as u64 => {
+        CapType::Endpoint(id)
+            if operation == CapOp::Send as u64 || operation == CapOp::SendUntil as u64 =>
+        {
             require(capability.rights, CapRights::WRITE)?;
-            ipc::send_packet(
+            ipc::send_packet_until(
                 transaction,
                 id,
                 authority,
                 read_packet(root, args.arg2, capability.rights, capability.badge)?,
+                (operation == CapOp::SendUntil as u64).then_some(args.arg3),
             )
         }
         CapType::Endpoint(id) if args.arg1 == CapOp::Recv as u64 => {
@@ -510,6 +516,59 @@ fn cap_offset(index: usize) -> usize {
 
 fn write_message(root: PhysFrame, address: u64, message: &IpcMessage) -> Result<(), ErrorCode> {
     user_mem::write_user_buffer(root, address, &encode_message(message))
+}
+
+fn copy_frame(args: &SyscallArgs) -> Result<(), ErrorCode> {
+    let writable = match args.arg5 {
+        0 => false,
+        1 => true,
+        _ => return Err(ErrorCode::BadMessage),
+    };
+    let offset = usize::try_from(args.arg2).map_err(|_| ErrorCode::BadMessage)?;
+    let bytes = usize::try_from(args.arg4).map_err(|_| ErrorCode::BadMessage)?;
+    if offset
+        .checked_add(bytes)
+        .is_none_or(|end| end > ruzt_abi::FRAME_BYTES)
+    {
+        return Err(ErrorCode::BadMessage);
+    }
+    let (root, frame) = sched::with_current_user(|user| {
+        let rights = if writable {
+            CapRights::WRITE
+        } else {
+            CapRights::READ
+        };
+        let (_, frame) = user.cspace.shared_frame(args.arg0, rights)?;
+        Ok::<_, ErrorCode>((user.root(), frame))
+    })
+    .ok_or(ErrorCode::InvalidCap)??;
+    if bytes == 0 {
+        return Ok(());
+    }
+    let alias = ruzt_hal_x86_64::mapper::with_mapper(|mapper| {
+        mapper.physmap_alias(frame.phys.base.as_u64(), ruzt_abi::FRAME_BYTES as u64)
+    })
+    .ok_or(ErrorCode::BadMessage)?
+    .as_u64()
+        + offset as u64;
+    let mut scratch = [0u8; ruzt_abi::FRAME_BYTES];
+    let scratch = &mut scratch[..bytes];
+    if writable {
+        // Validate and copy every source page before changing the frame.
+        user_mem::read_user_buffer(root, args.arg3, scratch)?;
+        for (index, byte) in scratch.iter().enumerate() {
+            // SAFETY: The transaction and frame pin retain this RAM alias.
+            // Volatile accesses avoid Rust references to concurrently shared RAM.
+            unsafe { core::ptr::write_volatile((alias as usize + index) as *mut u8, *byte) };
+        }
+        Ok(())
+    } else {
+        for (index, byte) in scratch.iter_mut().enumerate() {
+            // SAFETY: The validated frame bounds and retained alias cover this byte.
+            *byte = unsafe { core::ptr::read_volatile((alias as usize + index) as *const u8) };
+        }
+        user_mem::write_user_buffer(root, args.arg3, scratch)
+    }
 }
 
 fn encode_message(message: &IpcMessage) -> [u8; size_of::<IpcMessage>()] {

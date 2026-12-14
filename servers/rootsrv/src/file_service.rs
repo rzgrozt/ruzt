@@ -1,0 +1,367 @@
+//! Supervisor for the volatile native filesystem. Persistent mounting follows.
+
+use ruzt_abi::{
+    cptr_path, CapRights, CapTransferSlot, ErrorCode, IpcMessage, RetypeKind,
+    ROOTSRV_BOOT_PROGRAMS, ROOTSRV_UNTYPED,
+};
+use ruzt_fs_client::Client;
+use ruzt_fs_protocol::{Operation as Op, Request, Status};
+
+const TABLE: u64 = 47;
+const REQUEST: u8 = 0;
+const MEMORY: u8 = 1;
+const PROGRAM: u8 = 2;
+const STATUS: u8 = 3;
+const REPLY: u8 = 4;
+const FRAME: u8 = 5;
+const ROOT: u8 = 6;
+#[cfg(feature = "qemu-fs-test")]
+const DOCUMENTS: u8 = 7;
+
+fn slot(index: u8) -> u64 {
+    cptr_path(&[TABLE as u8, index]).unwrap()
+}
+fn client() -> Client {
+    Client {
+        reply: slot(REPLY),
+        frame: slot(FRAME),
+    }
+}
+
+pub(super) fn start() -> Result<(), ErrorCode> {
+    ruzt_ipc::create_cnode(ROOTSRV_UNTYPED, TABLE, 5)?;
+    ruzt_ipc::open_boot_program(ROOTSRV_BOOT_PROGRAMS, "filesrv", slot(PROGRAM))?;
+    ruzt_ipc::split_untyped(ROOTSRV_UNTYPED, slot(MEMORY), 22)?;
+    ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(REPLY), RetypeKind::Endpoint)?;
+    ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(FRAME), RetypeKind::Frame)?;
+    spawn()?;
+    let root = client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))?;
+    assert_eq!(root.response.status, Status::Ok);
+    #[cfg(feature = "qemu-fs-test")]
+    verify()?;
+    super::write_line("rootsrv: supervised volatile native filesystem ready");
+    Ok(())
+}
+
+fn spawn() -> Result<(), ErrorCode> {
+    ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(REQUEST), RetypeKind::Endpoint)?;
+    let mut grants = IpcMessage {
+        cap_count: 2,
+        ..IpcMessage::default()
+    };
+    grants.caps[0] = CapTransferSlot {
+        cptr: slot(REQUEST),
+        rights: CapRights::READ
+            .union(CapRights::WRITE)
+            .union(CapRights::GRANT),
+        badge: 0,
+    };
+    grants.caps[1] = CapTransferSlot {
+        cptr: slot(MEMORY),
+        rights: CapRights::WRITE,
+        badge: 0,
+    };
+    let result = ruzt_ipc::spawn_program(slot(PROGRAM), slot(STATUS), &grants, 1, slot(MEMORY));
+    if result.is_err() {
+        ruzt_ipc::delete(slot(REQUEST))?;
+    }
+    result
+}
+
+#[cfg(feature = "qemu-fs-test")]
+fn named(operation: Op, name: &[u8]) -> Request {
+    let mut request = Request::new(operation);
+    request.name_len = name.len() as u16;
+    request
+}
+
+#[cfg(feature = "qemu-fs-test")]
+fn verify() -> Result<(), ErrorCode> {
+    const PRIVATE: u8 = 8;
+    const SECRET: u8 = 9;
+    const FILE: u8 = 10;
+    const CLIENT_PROGRAM: u8 = 16;
+    const CLIENT_MEMORY: u8 = 17;
+    const DONE: u8 = 18;
+    const CLIENT_STATUS: u8 = 19;
+    const STALE: u8 = 20;
+    const DEAD_REPLY: u8 = 21;
+    let mut create = named(Op::Create, b"Documents");
+    create.kind = 2;
+    let documents = client().call(slot(ROOT), create, b"Documents", Some(slot(DOCUMENTS)))?;
+    assert_eq!(documents.response.status, Status::Ok);
+    create = named(Op::Create, b"Private");
+    create.kind = 2;
+    assert_eq!(
+        client()
+            .call(slot(ROOT), create, b"Private", Some(slot(PRIVATE)))?
+            .response
+            .status,
+        Status::Ok
+    );
+    create = named(Op::Create, b"secret.txt");
+    create.kind = 1;
+    assert_eq!(
+        client()
+            .call(slot(PRIVATE), create, b"secret.txt", Some(slot(SECRET)))?
+            .response
+            .status,
+        Status::Ok
+    );
+    ruzt_ipc::open_boot_program(ROOTSRV_BOOT_PROGRAMS, "fsprobe", slot(CLIENT_PROGRAM))?;
+    ruzt_ipc::split_untyped(ROOTSRV_UNTYPED, slot(CLIENT_MEMORY), 21)?;
+    ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(DONE), RetypeKind::Endpoint)?;
+    let mut grants = IpcMessage {
+        cap_count: 3,
+        ..IpcMessage::default()
+    };
+    grants.caps[0] = CapTransferSlot {
+        cptr: slot(DOCUMENTS),
+        rights: CapRights::WRITE.union(CapRights::GRANT),
+        badge: documents.grant.unwrap().badge,
+    };
+    grants.caps[1] = CapTransferSlot {
+        cptr: slot(CLIENT_MEMORY),
+        rights: CapRights::WRITE,
+        badge: 0,
+    };
+    grants.caps[2] = CapTransferSlot {
+        cptr: slot(DONE),
+        rights: CapRights::WRITE,
+        badge: 0,
+    };
+    ruzt_ipc::spawn_program(
+        slot(CLIENT_PROGRAM),
+        slot(CLIENT_STATUS),
+        &grants,
+        0,
+        slot(CLIENT_MEMORY),
+    )?;
+    let deadline = ruzt_runtime::syscall::monotonic_ns()? + 10_000_000_000;
+    let event = ruzt_ipc::wait_any_until(&[slot(DONE), slot(CLIENT_STATUS)], deadline)?;
+    assert_eq!(event.kind, ruzt_abi::WAIT_MESSAGE);
+    assert_eq!(event.message.label, 1);
+    let status = ruzt_ipc::wait_process(slot(CLIENT_STATUS))?;
+    assert_eq!((status.kind, status.code), (ruzt_abi::PROCESS_EXITED, 0));
+    ruzt_ipc::revoke(slot(CLIENT_MEMORY))?;
+    for temporary in [23, 24] {
+        ruzt_ipc::split_untyped(slot(CLIENT_MEMORY), slot(temporary), 20)?;
+    }
+    for temporary in [23, 24] {
+        ruzt_ipc::delete(slot(temporary))?;
+    }
+    let file = client().call(
+        slot(DOCUMENTS),
+        named(Op::Lookup, b"renamed.txt"),
+        b"renamed.txt",
+        Some(slot(FILE)),
+    )?;
+    assert_eq!(file.response.status, Status::Ok);
+    let mut read = Request::new(Op::Read);
+    read.count = 10;
+    assert_eq!(
+        client().call(slot(FILE), read, b"", None)?.response.count,
+        10
+    );
+    let mut data = [0; 10];
+    client().read_buffer(&mut data)?;
+    assert_eq!(&data, b"first save");
+    super::write_line(
+        "rootsrv: native document remained in filesrv after its unprivileged client exited",
+    );
+
+    // Frame writes validate the entire private source buffer before changing
+    // shared RAM, including a source which crosses into an unmapped page.
+    const COPY_TEST: u64 = 0x6800_0000;
+    ruzt_ipc::map_anonymous(ruzt_abi::PROCESS_ADDRESS_SPACE, COPY_TEST, 1, true)?;
+    ruzt_ipc::write_frame(slot(FRAME), 0, b"safe")?;
+    // SAFETY: The source is deliberately one byte short of its unmapped next
+    // page. CopyFrame must reject the complete input before dereferencing it.
+    let status = unsafe {
+        ruzt_runtime::syscall::syscall(
+            ruzt_abi::SyscallNumber::Invoke,
+            slot(FRAME),
+            ruzt_abi::CapOp::CopyFrame as u64,
+            0,
+            COPY_TEST + 4095,
+            2,
+            1,
+        )
+    };
+    assert_eq!(ErrorCode::from_u64(status), Err(ErrorCode::BadMessage));
+    let mut unchanged = [0; 4];
+    ruzt_ipc::read_frame(slot(FRAME), 0, &mut unchanged)?;
+    assert_eq!(&unchanged, b"safe");
+    ruzt_ipc::unmap_anonymous(ruzt_abi::PROCESS_ADDRESS_SPACE, COPY_TEST, 1)?;
+    super::write_line("rootsrv: frame copy rejected an unmapped source without a partial write");
+
+    // A client can stop reading its private reply channel. Replies expire and
+    // leave no stale message, while the next client still completes a request.
+    ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(DEAD_REPLY), RetypeKind::Endpoint)?;
+    let mut begin = Request::new(Op::Begin);
+    begin.expected_version = file.response.info.unwrap().version;
+    let mut abandoned = begin.message();
+    abandoned.caps[0] = CapTransferSlot {
+        cptr: slot(DEAD_REPLY),
+        rights: CapRights::WRITE.union(CapRights::GRANT),
+        badge: 0,
+    };
+    abandoned.caps[1] = CapTransferSlot {
+        cptr: slot(FRAME),
+        rights: CapRights::READ.union(CapRights::WRITE),
+        badge: 0,
+    };
+    // Exceed the store's sixteen simultaneous edits without receiving any.
+    for _ in 0..17 {
+        let deadline = ruzt_runtime::syscall::monotonic_ns()? + 2_000_000_000;
+        ruzt_ipc::send_until(slot(FILE), &abandoned, deadline)?;
+    }
+    assert_eq!(
+        client()
+            .call(slot(FILE), Request::new(Op::Info), b"", None)?
+            .response
+            .status,
+        Status::Ok
+    );
+    assert_eq!(
+        ruzt_ipc::wait_any_until(&[slot(DEAD_REPLY)], 0),
+        Err(ErrorCode::TimedOut)
+    );
+    super::write_line("rootsrv: stalled filesystem reply expired and another client made progress");
+
+    const EDIT: u8 = 22;
+    assert_eq!(
+        client()
+            .call(slot(FILE), begin, b"", Some(slot(EDIT)))?
+            .response
+            .status,
+        Status::Ok
+    );
+    let mut write = Request::new(Op::Write);
+    write.count = 4;
+    assert_eq!(
+        client()
+            .call(slot(EDIT), write, b"lost", None)?
+            .response
+            .status,
+        Status::Ok
+    );
+    let mut expire = Request::new(Op::Info).message();
+    expire.label = ruzt_fs_protocol::TEST_EXPIRE_EDITS;
+    assert_eq!(
+        client()
+            .exchange(slot(REQUEST), expire, None)?
+            .response
+            .status,
+        Status::Ok
+    );
+    ruzt_runtime::syscall::sleep_until(ruzt_runtime::syscall::monotonic_ns()? + 150_000_000)?;
+    assert_eq!(
+        client().call(slot(FILE), read, b"", None)?.response.count,
+        10
+    );
+    client().read_buffer(&mut data)?;
+    assert_eq!(&data, b"first save");
+    assert!(matches!(
+        client().call(slot(EDIT), Request::new(Op::Commit), b"", None),
+        Err(ErrorCode::InvalidCap)
+    ));
+    assert_eq!(
+        client()
+            .call(slot(FILE), begin, b"", Some(slot(EDIT)))?
+            .response
+            .status,
+        Status::Ok
+    );
+    assert_eq!(
+        client()
+            .call(slot(EDIT), Request::new(Op::Abort), b"", None)?
+            .response
+            .status,
+        Status::Ok
+    );
+    super::write_line(
+        "rootsrv: abandoned and expired edits released their grants without publishing changes",
+    );
+
+    let deadline = ruzt_runtime::syscall::monotonic_ns()? + 2_000_000_000;
+    let mut revoked = Request::new(Op::Info).message();
+    revoked.label = ruzt_fs_protocol::TEST_REVOKED_BUFFER;
+    revoked.caps[0] = CapTransferSlot {
+        cptr: slot(REPLY),
+        rights: CapRights::WRITE.union(CapRights::GRANT),
+        badge: 0,
+    };
+    revoked.caps[1] = CapTransferSlot {
+        cptr: slot(FRAME),
+        rights: CapRights::READ.union(CapRights::WRITE),
+        badge: 0,
+    };
+    ruzt_ipc::send_until(slot(REQUEST), &revoked, deadline)?;
+    ruzt_ipc::revoke(slot(FRAME))?;
+    let event = ruzt_ipc::wait_any_until(&[slot(REPLY)], deadline)?;
+    assert_eq!(
+        ruzt_fs_protocol::Response::decode(&event.message)?.status,
+        Status::BadRequest
+    );
+    assert_eq!(
+        client()
+            .call(slot(FILE), Request::new(Op::Info), b"", None)?
+            .response
+            .status,
+        Status::Ok
+    );
+    super::write_line(
+        "rootsrv: revoked client frame returned a bounded error without crashing filesrv",
+    );
+
+    // RAM contents are intentionally volatile in this step. A replacement
+    // instance starts empty and all prior document capabilities are revoked.
+    let root_badge = file.grant.unwrap().badge;
+    ruzt_ipc::mint(slot(FILE), slot(STALE), CapRights::WRITE, root_badge)?;
+    let mut exit = revoked;
+    exit.label = ruzt_fs_protocol::TEST_EXIT;
+    ruzt_ipc::send_until(slot(REQUEST), &exit, deadline)?;
+    let status = ruzt_ipc::wait_process(slot(STATUS))?;
+    assert_eq!((status.kind, status.code), (ruzt_abi::PROCESS_EXITED, 23));
+    ruzt_ipc::revoke(slot(REQUEST))?;
+    ruzt_ipc::revoke(slot(MEMORY))?;
+    for temporary in [23, 24] {
+        ruzt_ipc::split_untyped(slot(MEMORY), slot(temporary), 21)?;
+    }
+    for temporary in [23, 24] {
+        ruzt_ipc::delete(slot(temporary))?;
+    }
+    for old in [REQUEST, STATUS] {
+        ruzt_ipc::delete(slot(old))?;
+    }
+    spawn()?;
+    assert_eq!(
+        client()
+            .call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))?
+            .response
+            .status,
+        Status::Ok
+    );
+    assert_eq!(
+        client()
+            .call(
+                slot(ROOT),
+                named(Op::Lookup, b"Documents"),
+                b"Documents",
+                Some(slot(DOCUMENTS))
+            )?
+            .response
+            .status,
+        Status::NotFound
+    );
+    assert_eq!(
+        ruzt_ipc::send_until(slot(STALE), &IpcMessage::default(), 0),
+        Err(ErrorCode::InvalidCap)
+    );
+    super::confirm_console_ready()?;
+    super::write_line(
+        "rootsrv: volatile filesystem restarted with reclaimed memory and obsolete grants rejected",
+    );
+    Ok(())
+}

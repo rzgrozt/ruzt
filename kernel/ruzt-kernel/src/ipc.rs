@@ -4,6 +4,8 @@ pub(crate) mod wait;
 
 use ruzt_abi::{ErrorCode, IpcMessage, SyscallArgs, IPC_CAP_SLOTS};
 use ruzt_cap::{EndpointId, NotificationId};
+use ruzt_hal::time::Timer;
+use ruzt_hal_x86_64::time::X86_64Timer;
 
 use crate::cap::cspace::{CSpace, CapGrant, CapabilityId};
 use crate::cap::object::{self, KObjectId, KernelObject};
@@ -66,18 +68,26 @@ pub(crate) fn send_packet(
     authority: Option<CapabilityId>,
     packet: Packet,
 ) -> Result<(), ErrorCode> {
+    send_packet_until(transaction, endpoint, authority, packet, None)
+}
+
+pub(crate) fn send_packet_until(
+    transaction: &mut Transaction,
+    endpoint: EndpointId,
+    authority: Option<CapabilityId>,
+    packet: Packet,
+    deadline: Option<u64>,
+) -> Result<(), ErrorCode> {
     let id = KObjectId(endpoint.0);
     check_endpoint(id)?;
     if let Some(receiver) = sched::first_waiter(ThreadState::BlockedRecv(id)) {
         sched::deliver_to_waiter(receiver, packet)
     } else {
+        if deadline.is_some_and(|deadline| deadline <= X86_64Timer::now_monotonic_ns()) {
+            return Err(ErrorCode::TimedOut);
+        }
         sched::set_thread_message(sched::current_thread_id(), packet);
-        sched::block_with_authority(
-            transaction,
-            ThreadState::BlockedSend(id),
-            authority,
-            ReceiveSlots::default(),
-        );
+        sched::block_send_until(transaction, id, authority, deadline);
         sched::check_ipc_completion()
     }
 }

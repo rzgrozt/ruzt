@@ -175,10 +175,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "filesrv"
+version = "0.1.0"
+dependencies = [
+ "ruzt-abi",
+ "ruzt-fs",
+ "ruzt-fs-protocol",
+ "ruzt-ipc",
+ "ruzt-runtime",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+
+[[package]]
+name = "fsprobe"
+version = "0.1.0"
+dependencies = [
+ "ruzt-abi",
+ "ruzt-fs",
+ "ruzt-fs-client",
+ "ruzt-fs-protocol",
+ "ruzt-ipc",
+ "ruzt-runtime",
+]
 
 [[package]]
 name = "funty"
@@ -441,6 +464,8 @@ version = "0.1.0"
 dependencies = [
  "ruzt-abi",
  "ruzt-driver-sdk",
+ "ruzt-fs-client",
+ "ruzt-fs-protocol",
  "ruzt-ipc",
  "ruzt-runtime",
 ]
@@ -487,6 +512,24 @@ dependencies = [
 [[package]]
 name = "ruzt-fs"
 version = "0.1.0"
+
+[[package]]
+name = "ruzt-fs-client"
+version = "0.1.0"
+dependencies = [
+ "ruzt-abi",
+ "ruzt-fs-protocol",
+ "ruzt-ipc",
+ "ruzt-runtime",
+]
+
+[[package]]
+name = "ruzt-fs-protocol"
+version = "0.1.0"
+dependencies = [
+ "ruzt-abi",
+ "ruzt-fs",
+]
 
 [[package]]
 name = "ruzt-hal"

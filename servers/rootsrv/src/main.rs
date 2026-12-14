@@ -3,9 +3,10 @@
 
 extern crate alloc;
 
-mod tile;
-mod pci_service;
 mod block_service;
+mod file_service;
+mod pci_service;
+mod tile;
 
 use ruzt_abi::{
     console, CapRights, CapTransferSlot, ErrorCode, IpcMessage, PciAddress, RetypeKind,
@@ -958,6 +959,7 @@ fn main() -> ! {
     check_anonymous_memory();
     check_heap_growth();
     block_service::start().expect("start native block service");
+    file_service::start().expect("start native filesystem service");
 
     assert_eq!(
         ruzt_driver_sdk::wait_irq(u64::MAX),

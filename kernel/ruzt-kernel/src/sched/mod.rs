@@ -322,6 +322,22 @@ pub(crate) fn block_wait_any(transaction: &mut Transaction, sources: &Sources, d
     );
 }
 
+pub(crate) fn block_send_until(
+    transaction: &mut Transaction,
+    endpoint: KObjectId,
+    capability: Option<CapabilityId>,
+    deadline: Option<u64>,
+) {
+    block(
+        transaction,
+        ThreadState::BlockedSend(endpoint),
+        capability,
+        ReceiveSlots::default(),
+        None,
+        deadline,
+    );
+}
+
 fn block(
     transaction: &mut Transaction,
     reason: ThreadState,
@@ -369,8 +385,11 @@ pub fn unblock(thread_id: ThreadId) {
 }
 
 pub(crate) fn first_waiter(reason: ThreadState) -> Option<ThreadId> {
-    let guard = lock_scheduler();
-    let sched = guard.as_ref().expect("scheduler not initialised");
+    let mut guard = lock_scheduler();
+    let sched = guard.as_mut().expect("scheduler not initialised");
+    // A receiver must not consume a deadline-expired send merely because the
+    // PIT's timeout processing has not run on this CPU yet.
+    sched.expire_waits();
     sched
         .wait_queue
         .iter()
@@ -1041,6 +1060,31 @@ mod tests {
         assert_eq!(scheduler.cpu(BOOT_CPU).run_queue, [early_event, short, tied, long]);
         assert_eq!(scheduler.threads[long].ipc_error, Some(ErrorCode::TimedOut));
         assert_eq!(scheduler.threads[indefinite].ipc_error, None);
+    }
+
+    #[test]
+    fn selecting_a_sender_withdraws_expired_messages_before_delivery() {
+        let _state = crate::isolated_kernel_state();
+        fn entry() -> ! {
+            panic!("host tests do not switch stacks")
+        }
+        let expired = spawn(entry);
+        let live = spawn(entry);
+        let reason = ThreadState::BlockedSend(KObjectId(0));
+        {
+            let mut guard = lock_scheduler();
+            let sched = guard.as_mut().unwrap();
+            sched.threads[expired].message = Some(Packet::inline(ruzt_abi::IpcMessage::default()));
+            sched.mark_blocked(expired, reason);
+            sched.set_wait_deadline(expired, 0);
+            sched.mark_blocked(live, reason);
+        }
+        assert_eq!(first_waiter(reason), Some(live));
+        let guard = lock_scheduler();
+        let sched = guard.as_ref().unwrap();
+        assert!(sched.threads[expired].message.is_none());
+        assert_eq!(sched.threads[expired].ipc_error, Some(ErrorCode::TimedOut));
+        assert_eq!(sched.threads[expired].state, ThreadState::Runnable);
     }
 
     #[test]

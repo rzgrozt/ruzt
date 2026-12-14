@@ -6,6 +6,21 @@ use ruzt_abi::{
 };
 
 pub fn send(endpoint_cptr: u64, message: &IpcMessage) -> Result<(), ErrorCode> {
+    send_message(endpoint_cptr, message, CapOp::Send, 0)
+}
+
+/// Send with an absolute monotonic deadline. Timeout withdraws the message and
+/// its grants. A receiver already blocked in Recv wins over an expired deadline.
+pub fn send_until(endpoint: u64, message: &IpcMessage, deadline_ns: u64) -> Result<(), ErrorCode> {
+    send_message(endpoint, message, CapOp::SendUntil, deadline_ns)
+}
+
+fn send_message(
+    endpoint_cptr: u64,
+    message: &IpcMessage,
+    operation: CapOp,
+    deadline: u64,
+) -> Result<(), ErrorCode> {
     let return_value = {
         #[allow(unsafe_code)]
         // SAFETY: [Category 13 - Library contract] The immutable borrow keeps
@@ -14,9 +29,9 @@ pub fn send(endpoint_cptr: u64, message: &IpcMessage) -> Result<(), ErrorCode> {
             ruzt_runtime::syscall::syscall(
                 SyscallNumber::Invoke,
                 endpoint_cptr,
-                CapOp::Send as u64,
+                operation as u64,
                 message as *const IpcMessage as u64,
-                0,
+                deadline,
                 0,
                 0,
             )
@@ -210,6 +225,40 @@ pub fn map_frame(cptr: u64, address: u64, writable: bool) -> Result<(), ErrorCod
 /// Remove the caller's mapping made through this capability.
 pub fn unmap_frame(cptr: u64) -> Result<(), ErrorCode> {
     control(cptr, CapOp::UnmapFrame, 0, 0, 0)
+}
+
+/// Copy frame bytes to a private buffer while the kernel holds revocation stable.
+#[allow(unsafe_code)]
+pub fn read_frame(cap: u64, offset: usize, output: &mut [u8]) -> Result<(), ErrorCode> {
+    // SAFETY: The output is exclusively writable for this synchronous operation.
+    ErrorCode::from_u64(unsafe {
+        ruzt_runtime::syscall::syscall(
+            SyscallNumber::Invoke,
+            cap,
+            CapOp::CopyFrame as u64,
+            offset as u64,
+            output.as_mut_ptr() as u64,
+            output.len() as u64,
+            0,
+        )
+    })
+}
+
+/// Copy a private buffer into a frame, checking all source pages before writing.
+#[allow(unsafe_code)]
+pub fn write_frame(cap: u64, offset: usize, input: &[u8]) -> Result<(), ErrorCode> {
+    // SAFETY: The input remains readable for this synchronous operation.
+    ErrorCode::from_u64(unsafe {
+        ruzt_runtime::syscall::syscall(
+            SyscallNumber::Invoke,
+            cap,
+            CapOp::CopyFrame as u64,
+            offset as u64,
+            input.as_ptr() as u64,
+            input.len() as u64,
+            1,
+        )
+    })
 }
 
 /// Map zeroed private memory at a page-aligned address using the process budget.

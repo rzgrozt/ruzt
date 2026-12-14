@@ -1,0 +1,8 @@
+[package]
+name = "ruzt-fs-protocol"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ruzt-abi = { path = "../ruzt-abi" }
+ruzt-fs = { path = "../ruzt-fs" }

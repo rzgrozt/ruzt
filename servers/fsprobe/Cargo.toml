@@ -1,0 +1,12 @@
+[package]
+name = "fsprobe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ruzt-abi = { path = "../../crates/ruzt-abi" }
+ruzt-ipc = { path = "../../crates/ruzt-ipc" }
+ruzt-runtime = { path = "../../crates/ruzt-runtime" }
+ruzt-fs = { path = "../../crates/ruzt-fs" }
+ruzt-fs-client = { path = "../../crates/ruzt-fs-client" }
+ruzt-fs-protocol = { path = "../../crates/ruzt-fs-protocol" }

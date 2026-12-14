@@ -13,9 +13,13 @@ members = [
     "crates/ruzt-driver-sdk",
     "crates/ruzt-virtio",
     "crates/ruzt-fs",
+    "crates/ruzt-fs-protocol",
+    "crates/ruzt-fs-client",
     "servers/rootsrv",
     "servers/consoled",
     "servers/pcid",
+    "servers/filesrv",
+    "servers/fsprobe",
     "servers/virtioblkd",
 ]
 resolver = "2"

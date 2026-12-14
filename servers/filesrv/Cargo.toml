@@ -1,0 +1,14 @@
+[package]
+name = "filesrv"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+qemu-test = []
+
+[dependencies]
+ruzt-abi = { path = "../../crates/ruzt-abi" }
+ruzt-ipc = { path = "../../crates/ruzt-ipc" }
+ruzt-runtime = { path = "../../crates/ruzt-runtime" }
+ruzt-fs = { path = "../../crates/ruzt-fs" }
+ruzt-fs-protocol = { path = "../../crates/ruzt-fs-protocol" }

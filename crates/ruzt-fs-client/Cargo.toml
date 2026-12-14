@@ -1,0 +1,10 @@
+[package]
+name = "ruzt-fs-client"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ruzt-abi = { path = "../ruzt-abi" }
+ruzt-ipc = { path = "../ruzt-ipc" }
+ruzt-runtime = { path = "../ruzt-runtime" }
+ruzt-fs-protocol = { path = "../ruzt-fs-protocol" }

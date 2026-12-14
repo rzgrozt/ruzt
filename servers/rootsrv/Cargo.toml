@@ -9,8 +9,11 @@ qemu-boot-programs-test = []
 qemu-pcid-test = []
 qemu-block-test = []
 qemu-ipc-badge-test = []
+qemu-fs-test = []
 
 [dependencies]
+ruzt-fs-client = { path = "../../crates/ruzt-fs-client" }
+ruzt-fs-protocol = { path = "../../crates/ruzt-fs-protocol" }
 ruzt-driver-sdk = { path = "../../crates/ruzt-driver-sdk" }
 ruzt-runtime = { path = "../../crates/ruzt-runtime" }
 ruzt-abi = { path = "../../crates/ruzt-abi" }
