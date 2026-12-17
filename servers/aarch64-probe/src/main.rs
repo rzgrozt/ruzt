@@ -46,6 +46,17 @@ mod native {
             exit(u64::from(!denied || !revoked || !stale))
         }
 
+        if mode == 9 {
+            // SAFETY: This probe dirties only its own writable BSS. The
+            // supervisor's fixture checks this synthetic marker before recycling.
+            unsafe { (&raw mut ZEROED).write_volatile(u64::from_le_bytes(*b"RZOWNED!")) };
+            exit(u64::from(
+                call(SyscallNumber::Invoke as u64, signal, CapOp::Signal as u64) != 0,
+            ))
+        }
+        if mode == 10 {
+            reused_process(signal, read_only)
+        }
         if mode == 3 {
             if !run_timed_loop(signal) {
                 exit(12)
@@ -150,6 +161,54 @@ mod native {
             exit(7)
         }
         exit(0)
+    }
+
+    fn reused_process(signal: u64, read_only: u64) -> ! {
+        // SAFETY: These ELF objects belong only to the newly loaded process.
+        if unsafe { (&raw mut INITIALIZED).read_volatile() } != 0x4658_a50c_51ae_4218
+            || unsafe { (&raw mut ZEROED).read_volatile() } != 0
+        {
+            exit(24);
+        }
+        if call(SyscallNumber::Invoke as u64, 1, CapOp::Signal as u64)
+            != ErrorCode::InvalidCap as u64
+        {
+            exit(25);
+        }
+        let mut event = WaitEvent {
+            index: 42,
+            kind: 99,
+            ..WaitEvent::default()
+        };
+        let output = (&raw mut event) as u64;
+        for stale in [2u64, 5] {
+            if call_args(
+                SyscallNumber::WaitAnyUntil as u64,
+                (&raw const stale) as u64,
+                1,
+                output,
+            ) != ErrorCode::InvalidCap as u64
+            {
+                exit(26);
+            }
+        }
+        let current = (&raw const read_only) as u64;
+        if call_args(SyscallNumber::WaitAnyUntil as u64, current, 1, output)
+            != ErrorCode::TimedOut as u64
+            || event.kind != 99
+            || event.index != 42
+        {
+            exit(27);
+        }
+        if call(SyscallNumber::Invoke as u64, signal, CapOp::Signal as u64) != ErrorCode::Ok as u64
+            || call_args(SyscallNumber::WaitAnyUntil as u64, current, 1, output)
+                != ErrorCode::Ok as u64
+            || event.kind != WAIT_NOTIFICATION
+            || event.index != 0
+        {
+            exit(28);
+        }
+        exit(0);
     }
 
     fn blocking_wait(source: u64, peer_mode: u64) -> ! {

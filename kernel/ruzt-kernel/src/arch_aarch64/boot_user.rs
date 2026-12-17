@@ -58,22 +58,12 @@ const fn notification(id: u64, rights: CapRights) -> CapSlot {
         badge: 0,
     }
 }
-const SLOTS: [[CapSlot; 5]; 2] = [
-    [
-        NULL_SLOT,
-        notification(1, CapRights::WRITE),
-        notification(1, CapRights::READ),
-        NULL_SLOT,
-        NULL_SLOT,
-    ],
-    [
-        NULL_SLOT,
-        NULL_SLOT,
-        NULL_SLOT,
-        notification(2, CapRights::WRITE),
-        notification(2, CapRights::READ),
-    ],
-];
+// Fixture roles, not a general CSpace. The replacement uses new slot
+// numbers and a distinct notification object, not task A's bindings.
+const BINDINGS: [(u64, u64, u64); 3] = [(1, 2, 1), (3, 4, 2), (8, 9, 4)];
+const RETIRE_PROBE: u64 = 9;
+const REUSE_PROBE: u64 = 10;
+pub(super) const REUSE_MARKER: u64 = u64::from_le_bytes(*b"RZOWNED!");
 
 struct TaskState {
     grants: AtomicBool,
@@ -100,7 +90,7 @@ impl TaskState {
     }
 }
 
-static TASKS: [TaskState; 2] = [const { TaskState::new() }; 2];
+static TASKS: [TaskState; 3] = [const { TaskState::new() }; 3];
 static ACTIVE: AtomicUsize = AtomicUsize::new(usize::MAX);
 static TEXT_START: AtomicUsize = AtomicUsize::new(0);
 static TEXT_END: AtomicUsize = AtomicUsize::new(0);
@@ -133,14 +123,18 @@ fn terminate(frame: &mut UserFrame, value: u64) {
 
 fn authority(index: usize, slot: u64, required: CapRights) -> Result<(), ErrorCode> {
     let task = &TASKS[index];
-    let visible = usize::try_from(slot)
-        .ok()
-        .and_then(|slot| SLOTS[index].get(slot))
-        .copied()
-        .filter(|_| task.grants.load(Ordering::Relaxed))
-        .unwrap_or(NULL_SLOT);
+    let (write, read, id) = BINDINGS[index];
+    let visible = if !task.grants.load(Ordering::Relaxed) {
+        NULL_SLOT
+    } else if slot == write {
+        notification(id, CapRights::WRITE)
+    } else if slot == read {
+        notification(id, CapRights::READ)
+    } else {
+        NULL_SLOT
+    };
     match notification_authority(visible, required) {
-        Ok(id) if id == NotificationId(index as u64 + 1) => Ok(()),
+        Ok(object) if object == NotificationId(id) => Ok(()),
         Err(ErrorCode::CapRightsViolation) => {
             task.rights.fetch_add(1, Ordering::Relaxed);
             Err(ErrorCode::CapRightsViolation)
@@ -341,22 +335,20 @@ extern "C" fn boot_el0_dispatch(frame: &mut UserFrame, irq: u64) {
 
 fn launch(image: &InitialImage, index: usize, mode: u64) -> u64 {
     let task = &TASKS[index];
-    assert_eq!(ACTIVE.swap(index, Ordering::Relaxed), usize::MAX);
-    task.grants.store(mode == 0, Ordering::Relaxed);
+    assert_eq!(ACTIVE.load(Ordering::Relaxed), usize::MAX);
     select_task(Some(index), image);
+    ACTIVE.store(index, Ordering::Relaxed);
+    task.grants.store(
+        matches!(mode, 0 | RETIRE_PROBE | REUSE_PROBE),
+        Ordering::Relaxed,
+    );
+    let (write, read, _) = BINDINGS[index];
     // SAFETY: The selected root maps a private user stack and the validated
     // immutable entry. This probe uses one active task, IRQs remain masked,
     // and the kernel continuation is identical in all roots.
     let observed = unsafe {
         core::ptr::write_bytes(STACK.start as *mut u8, 0, STACK.len());
-        enter_boot_user(
-            image.entry,
-            STACK.end,
-            mode,
-            index as u64 * 2 + 1,
-            index as u64 * 2 + 2,
-            EL0T_MASKED,
-        )
+        enter_boot_user(image.entry, STACK.end, mode, write, read, EL0T_MASKED)
     };
     select_task(None, image);
     assert_eq!(ACTIVE.load(Ordering::Relaxed), usize::MAX);
@@ -367,7 +359,7 @@ fn launch(image: &InitialImage, index: usize, mode: u64) -> u64 {
 pub(super) fn verify_el0(image: &InitialImage) {
     TEXT_START.store(image.executable.start, Ordering::Relaxed);
     TEXT_END.store(image.executable.end, Ordering::Relaxed);
-    for (index, task) in TASKS.iter().enumerate() {
+    for (index, task) in TASKS[..2].iter().enumerate() {
         assert_eq!(launch(image, index, 0), status(PROCESS_EXITED, 0));
         assert_eq!(*task.pending.lock(), NotificationState::EMPTY);
         assert_eq!(*TASKS[1 - index].pending.lock(), NotificationState::EMPTY);
@@ -448,4 +440,47 @@ fn run_preemption(image: &InitialImage, peer_mode: u64, expected_peer: u64) {
 
 pub(super) fn verify_wait_lifecycle(image: &InitialImage) {
     notification_wait::verify(image);
+}
+
+pub(super) fn retire_reuse_probe(image: &InitialImage, index: usize) {
+    assert_eq!(
+        launch(image, index, RETIRE_PROBE),
+        status(PROCESS_EXITED, 0)
+    );
+    assert_eq!(ACTIVE.load(Ordering::Relaxed), usize::MAX);
+    assert_eq!(RUN.load(Ordering::Relaxed), IDLE);
+    // SAFETY: Both bounded handoff paths have ended. The boot CPU owns these
+    // records and no asynchronous EL0 vector can run during teardown.
+    unsafe {
+        assert!((&raw const SAVED_A).read().is_none());
+        assert!((&raw const ACTIVE_IMAGE).read().is_null());
+    }
+    notification_wait::assert_quiescent();
+    let task = &TASKS[index];
+    assert!(
+        !task.grants.load(Ordering::Relaxed),
+        "exit revokes private grants"
+    );
+    let mut pending = task.pending.lock();
+    assert_ne!(
+        *pending,
+        NotificationState::EMPTY,
+        "probe left a pending event"
+    );
+    *pending = NotificationState::EMPTY;
+}
+
+pub(super) fn verify_reused_probe(image: &InitialImage, index: usize) {
+    let task = &TASKS[index];
+    assert!(!task.grants.load(Ordering::Relaxed));
+    assert_eq!(*task.pending.lock(), NotificationState::EMPTY);
+    assert_eq!(launch(image, index, REUSE_PROBE), status(PROCESS_EXITED, 0));
+    assert_eq!(task.signals.load(Ordering::Relaxed), 1);
+    assert_eq!(task.deliveries.load(Ordering::Relaxed), 1);
+    assert_eq!(task.empty.load(Ordering::Relaxed), 1);
+    assert_eq!(task.invalid.load(Ordering::Relaxed), 3);
+    assert_eq!(*task.pending.lock(), NotificationState::EMPTY);
+    // Its peer keeps the same virtual addresses but neither its lease nor
+    // its own previous data was touched during retirement and reuse.
+    assert_eq!(launch(image, 1, 2), status(PROCESS_EXITED, 0));
 }

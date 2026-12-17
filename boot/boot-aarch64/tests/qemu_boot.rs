@@ -112,6 +112,8 @@ fn run_guest(qemu: &OsStr, target_dir: &Path, target: &str, package: &Path, cpus
         "ruzt-aarch64: blocking notification signal woke A and delivered one event",
         "\nT\nruzt-aarch64: blocking notification timer IRQ woke A while B ran; output unchanged",
         "ruzt-aarch64: blocking notification revocation woke A with InvalidCap; output unchanged",
+        "ruzt-aarch64: retired ELF root detached and scrubbed before frame release",
+        "ruzt-aarch64: fresh ELF reused retired frames with clean data and fresh grants",
         if cpus == "2" {
             "ruzt-aarch64: PSCI secondary online, exchanged GICv3 IPIs and powered off"
         } else {

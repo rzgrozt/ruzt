@@ -13,8 +13,9 @@ before selecting RAM, PL011, GICv3 and the virtual timer's PPI. It retains the
 header reservation map and validates static root `reserved-memory` regions. The early frame allocator excludes those
 ranges, the boot/FDT window and the staged ELF input; a QEMU fixture injects
 a real reserved range and checks both task allocations move past it. It does
-not yet reclaim pages or parse arbitrary nested bus address translations.
-No in-use FDT data are needed after enabling translation.
+not yet implement a general reclaiming allocator or parse arbitrary nested
+bus address translations. No in-use FDT data are needed after enabling
+translation.
 
 The assembly entry installs a private aligned stack and exception vectors,
 then enters freestanding Rust. Bootstrap translation maps only the text,
@@ -59,8 +60,22 @@ The virtual timer also interrupts a CPU-bound ELF in EL0, saves its frame,
 switches to its peer's root, and restores the interrupted task. The fixture
 checks the task's known register value and its own data after resumption in
 two scenarios: the peer exits normally, then the peer takes a breakpoint
-fault. Only this bounded trial unmasks EL0 IRQs and allows reads of the
-virtual counter. EL0 FP/SIMD stays disabled.
+fault. The preemption trial temporarily allows EL0 reads of the virtual
+counter. EL0 FP/SIMD stays disabled.
+
+A separate single-CPU teardown trial removes a finished ELF's saved
+execution and grant state, switches to the supervisor root, detaches the
+retired user leaves and invalidates local translations. It checks that
+the old image, guard and stack pages no longer translate. The supervisor
+then maps the detached lease in a temporary RW/NX window, verifies the
+probe dirtied its own data, and scrubs the entire lease before unmapping
+the window and returning frames to a one-slot recycle pool. A new ELF
+loads from the reserved read-only handoff into those same physical
+frames, synchronizes the instruction cache and publishes a new TTBR0
+root. The new process sees zero BSS, initialized image data and a new
+notification. The old slots and pending signal are not inherited, and
+the original peer retains its own data. No secondary CPU is online
+during this trial.
 
 The two-CPU fixture separately brings up the secondary through PSCI on its
 own EL1 stack and the permanent kernel root. It selects each CPU's GICv3
@@ -70,10 +85,12 @@ The backend accepts at most two CPUs, the HVC PSCI conduit, and the
 non-vLPI redistributor layout. The one-CPU fixture skips this step.
 No scheduler work or TLB shootdown runs on the secondary.
 
-This is a two-task preemption proof on the boot CPU using static tables and
-an early RAM carve, not the shared reclaiming allocator or process scheduler. General process creation/reclamation,
-general blocking wait queues, endpoint rendezvous, relocations, TLS, and
-SPI routing are not implemented on AArch64. PSCI powers off the guest cleanly.
+These bounded trials use static tables and an early RAM carve, not the
+shared reclaiming allocator or process scheduler. Runtime page-table
+allocation, reusable process slots, arbitrary process creation and
+reclamation, general wait queues, endpoint rendezvous, relocations, TLS
+and SPI routing are not implemented on AArch64. PSCI powers off the
+guest cleanly.
 
 ## Verify
 
@@ -101,6 +118,10 @@ A host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
    layout, interrupt and switching code. With the architecture-selected kernel
    entry and reserved-aware early frame carve in place, replace the
    boot-only bump allocator with shared reclaimable memory ownership.
+   First normalize usable and reserved ranges from both firmware inputs
+   and use an allocation ledger for aligned, reclaimable leases. Adopt it
+   for allocated user roots/page tables and generation-checked process
+   slots before allowing another CPU to use those roots.
 2. Promote the verified single-CPU timer, GICv3 IRQ path, and EL0 exception
    mechanism into reusable HAL components. Generalize context ownership,
    SPI routing and preemptive scheduling without relying on the smoke's

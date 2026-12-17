@@ -1,5 +1,5 @@
 //! Minimal EL1 state and identity mappings for the QEMU virt bootstrap only.
-use super::boot_image::{InitialImage, Page, APP_MIN, STACK, STACK_PHYS_OFFSET};
+use super::boot_image::{InitialImage, Page, APP_MIN, PAGE, STACK, STACK_PHYS_OFFSET};
 use core::{
     arch::asm,
     fmt::{self, Write},
@@ -9,7 +9,6 @@ use ruzt_hal_aarch64::console::Pl011Uart;
 
 const RAM: usize = 0x4000_0000;
 const UART: usize = 0x0900_0000;
-const PAGE: usize = 4096;
 const TABLE: u64 = 0b11;
 const AF: u64 = 1 << 10;
 const INNER_SHAREABLE: u64 = 0b11 << 8;
@@ -38,16 +37,20 @@ impl Root {
 static mut SUPERVISOR: Root = Root::zero();
 static mut FIRST_TASK: Root = Root::zero();
 static mut SECOND_TASK: Root = Root::zero();
-fn roots() -> [*mut Root; 3] {
+static mut REPLACEMENT_TASK: Root = Root::zero();
+fn roots() -> [*mut Root; 4] {
     [
         &raw mut SUPERVISOR,
         &raw mut FIRST_TASK,
         &raw mut SECOND_TASK,
+        &raw mut REPLACEMENT_TASK,
     ]
 }
 static mut L2_DEVICE: Table = Table([0; 512]);
 static mut L3_UART: Table = Table([0; 512]);
 static mut L3_GIC: Table = Table([0; 512]);
+
+mod frame_reuse;
 
 unsafe extern "C" {
     static __text_start: u8;
@@ -142,47 +145,59 @@ fn enable_identity_map(platform: &super::fdt::Platform, image: &InitialImage) {
                     page as u64 | TABLE | AF | INNER_SHAREABLE | NORMAL_MEMORY | protection,
                 );
             }
-            if index == 0 {
-                continue;
+            if let Some(task) = index.checked_sub(1) {
+                if let Some(base) = image.physical(task) {
+                    install_user(l3_image, image, base);
+                }
+            } else {
+                frame_reuse::reserve_windows(l2_ram);
             }
-            let base = image.physical[index - 1];
-            const NOT_GLOBAL: u64 = 1 << 11;
-            for (offset, kind) in image.pages.iter().enumerate() {
-                let address = APP_MIN + offset * PAGE;
-                let permissions = match kind {
-                    Page::Absent => continue,
-                    Page::ReadOnly => USER_ACCESS | READ_ONLY | UXN | PXN,
-                    Page::ReadWrite => USER_ACCESS | UXN | PXN,
-                    Page::Execute => USER_ACCESS | READ_ONLY | PXN,
-                };
-                entry(
-                    l3_image,
-                    (address - RAM) / PAGE,
-                    (base + offset * PAGE) as u64
-                        | TABLE
-                        | AF
-                        | INNER_SHAREABLE
-                        | NORMAL_MEMORY
-                        | NOT_GLOBAL
-                        | permissions,
-                );
-            }
+        }
+
+        install_cpu_root(supervisor_root());
+    }
+}
+
+/// Install mappings into a root with blank user leaves.
+unsafe fn install_user(table: *mut Table, image: &InitialImage, base: usize) {
+    const NOT_GLOBAL: u64 = 1 << 11;
+    // SAFETY: The caller exclusively owns this inactive table or is building
+    // it with translation disabled. The validated plan confines user entries
+    // to the image window plus a single private RW/NX stack above the guard.
+    unsafe {
+        for (offset, kind) in image.pages.iter().enumerate() {
+            let address = APP_MIN + offset * PAGE;
+            let permissions = match kind {
+                Page::Absent => continue,
+                Page::ReadOnly => USER_ACCESS | READ_ONLY | UXN | PXN,
+                Page::ReadWrite => USER_ACCESS | UXN | PXN,
+                Page::Execute => USER_ACCESS | READ_ONLY | PXN,
+            };
             entry(
-                l3_image,
-                (STACK.start - RAM) / PAGE,
-                (base + STACK_PHYS_OFFSET) as u64
+                table,
+                (address - RAM) / PAGE,
+                (base + offset * PAGE) as u64
                     | TABLE
                     | AF
                     | INNER_SHAREABLE
                     | NORMAL_MEMORY
-                    | USER_ACCESS
                     | NOT_GLOBAL
-                    | UXN
-                    | PXN,
+                    | permissions,
             );
         }
-
-        install_cpu_root(supervisor_root());
+        entry(
+            table,
+            (STACK.start - RAM) / PAGE,
+            (base + STACK_PHYS_OFFSET) as u64
+                | TABLE
+                | AF
+                | INNER_SHAREABLE
+                | NORMAL_MEMORY
+                | USER_ACCESS
+                | NOT_GLOBAL
+                | UXN
+                | PXN,
+        );
     }
 }
 
@@ -255,13 +270,11 @@ fn mapped<const WRITE: bool, const EL0: bool>(address: usize) -> bool {
 }
 
 pub(super) fn select_task(index: Option<usize>, image: &InitialImage) {
-    let table = roots()[index.map_or(0, |id| id + 1)];
-    // SAFETY: All roots have identical supervisor code/stack mappings at EL1.
-    // There is only one CPU, and IRQs are masked across each handoff.
-    unsafe { ruzt_hal_aarch64::context::select_ttbr0((&raw const (*table).l1).addr() as u64) };
+    // A retired or not-yet-published index must not be selected.
+    let physical = index.map(|id| image.physical(id).expect("active task frame lease"));
+    select_root(index);
     assert!(!mapped::<false, true>(UART));
-    if let Some(index) = index {
-        let physical = image.physical[index];
+    if let Some(physical) = physical {
         assert_eq!(
             translate::<false, true>(image.entry),
             Some((physical + (image.entry - APP_MIN) / PAGE * PAGE) as u64)
@@ -274,6 +287,13 @@ pub(super) fn select_task(index: Option<usize>, image: &InitialImage) {
     } else {
         assert!(!mapped::<false, true>(image.entry) && !mapped::<false, true>(STACK.start));
     }
+}
+
+fn select_root(index: Option<usize>) {
+    let table = roots()[index.map_or(0, |id| id + 1)];
+    // SAFETY: All roots have identical supervisor code/stack mappings at EL1.
+    // Only the boot CPU uses task roots, and IRQs are masked at each handoff.
+    unsafe { ruzt_hal_aarch64::context::select_ttbr0((&raw const (*table).l1).addr() as u64) };
 }
 
 /// Check each user page before copying the bounded bootstrap syscall data.
@@ -330,7 +350,7 @@ pub(super) fn boot_entry() -> ! {
         "ruzt-aarch64: FDT RAM {:#x}..{:#x}, GICv3 redistributor at {:#x}, virtual timer INTID {}",
         platform.ram.start, platform.ram.end, platform.gicr.start, platform.virtual_timer_intid,
     );
-    let image = InitialImage::stage(&platform).expect("invalid initial AArch64 ELF");
+    let mut image = InitialImage::stage(&platform).expect("invalid initial AArch64 ELF");
     let _ = writeln!(
         Serial,
         "ruzt-aarch64: staged separate native ELF at {:#x}",
@@ -339,8 +359,8 @@ pub(super) fn boot_entry() -> ! {
     let _ = writeln!(
         Serial,
         "ruzt-aarch64: allocated task frames {:#x} and {:#x} outside {} FDT reservations",
-        image.physical[0],
-        image.physical[1],
+        image.physical(0).expect("first task allocation"),
+        image.physical(1).expect("second task allocation"),
         platform.reserved.as_slice().len(),
     );
     enable_identity_map(&platform, &image);
@@ -373,6 +393,7 @@ pub(super) fn boot_entry() -> ! {
     super::boot_user::verify_el0(&image);
     super::boot_user::verify_preemption(&image);
     super::boot_user::verify_wait_lifecycle(&image);
+    frame_reuse::verify(&mut image);
     if super::boot_smp::verify_secondary(&platform) {
         let _ = writeln!(
             Serial,

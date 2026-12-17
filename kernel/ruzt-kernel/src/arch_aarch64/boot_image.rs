@@ -7,11 +7,11 @@ pub(super) use ruzt_elf::ImagePage as Page;
 use ruzt_elf::Machine;
 use ruzt_elf::{read_u32, Elf64, FixedLayout};
 
-const PAGE: usize = 4096;
+pub(super) const PAGE: usize = 4096;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-const STAGED_AT: usize = 0x4040_0000;
+pub(super) const STAGED_AT: usize = 0x4040_0000;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-const STAGED_BYTES: usize = 0x10_0000;
+pub(super) const STAGED_BYTES: usize = 0x10_0000;
 const PACKAGE_MAGIC: &[u8; 8] = b"RZARMELF";
 const HEADER: usize = 16;
 pub(super) const APP_MIN: usize = 0x401e_0000;
@@ -29,7 +29,7 @@ pub(super) struct InitialImage {
     pub executable: Range<usize>,
     pub pages: [Page; PAGES],
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-    pub physical: [usize; 2],
+    frames: [Option<FrameLease>; 3],
 }
 
 fn image_header(buf: &[u8]) -> Result<&[u8], ErrorCode> {
@@ -50,7 +50,7 @@ impl InitialImage {
             executable: plan.executable.start as usize..plan.executable.end as usize,
             pages: plan.pages,
             #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-            physical: [0; 2],
+            frames: [None, None, None],
         })
     }
 
@@ -84,36 +84,85 @@ impl InitialImage {
         let bytes = unsafe { core::slice::from_raw_parts(STAGED_AT as *const u8, STAGED_BYTES) };
         let elf = Elf64::parse(image_header(bytes)?, Machine::AArch64, 2)?;
         let mut result = Self::inspect(&elf)?;
-        for physical_base in &mut result.physical {
+        for index in 0..2 {
             let region = allocator
-                .allocate((PAGES + 1) as u64, PAGE as u64)
+                .allocate(LEASE_PAGES as u64, PAGE as u64)
                 .ok_or(ErrorCode::NoMemory)?;
-            *physical_base = usize::try_from(region.start).map_err(|_| ErrorCode::NoMemory)?;
-        }
-        // This pass starts only after validating all page ownership and image
-        // metadata. The single CPU owns the staged bytes and all target pages.
-        for physical_base in result.physical {
-            for segment in elf.load_segments(PAGE as u64, APP_MAX as u64) {
-                let segment = segment?;
-                // SAFETY: The physical windows are in FDT RAM, disjoint from
-                // one another and the staged input. The validated image
-                // owns disjoint ranges relative to each physical base.
-                unsafe {
-                    let target = (physical_base + (segment.vaddr as usize - APP_MIN)) as *mut u8;
-                    core::ptr::write_bytes(
-                        target,
-                        0,
-                        (segment.mem_size as usize).next_multiple_of(PAGE),
-                    );
-                    core::ptr::copy_nonoverlapping(
-                        segment.data.as_ptr(),
-                        target,
-                        segment.data.len(),
-                    );
-                }
-            }
+            let base = usize::try_from(region.start).map_err(|_| ErrorCode::NoMemory)?;
+            // SAFETY: The allocator just leased this disjoint RAM window
+            // before enabling translation. The QEMU staging input is reserved.
+            let target = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, LEASE_BYTES) };
+            target.fill(0);
+            result.copy_elf(&elf, target)?;
+            result.frames[index] = Some(FrameLease { base });
         }
         Ok(result)
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    fn copy_elf(&self, elf: &Elf64<'_>, target: &mut [u8]) -> Result<(), ErrorCode> {
+        // Complete validation before copying even the first segment.
+        let plan = Self::inspect(elf)?;
+        if target.len() != LEASE_BYTES
+            || plan.entry != self.entry
+            || plan.executable != self.executable
+            || plan.pages != self.pages
+        {
+            return Err(ErrorCode::BadMessage);
+        }
+        // Both callers zero the whole lease before installation, not just BSS
+        // or mapped pages. File segment bytes are the only writes here.
+        for segment in elf.load_segments(PAGE as u64, APP_MAX as u64) {
+            let segment = segment?;
+            let start = segment.vaddr as usize - APP_MIN;
+            target[start..start + segment.data.len()].copy_from_slice(segment.data);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub(super) fn reload(&self, staged: &[u8], target: &mut [u8]) -> Result<(), ErrorCode> {
+        self.copy_elf(
+            &Elf64::parse(image_header(staged)?, Machine::AArch64, 2)?,
+            target,
+        )
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub(super) fn physical(&self, index: usize) -> Option<usize> {
+        self.frames[index].as_ref().map(FrameLease::base)
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub(super) fn retire(&mut self, index: usize) -> FrameLease {
+        self.frames[index]
+            .take()
+            .expect("retiring live frame lease")
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub(super) fn publish(&mut self, index: usize, frames: FrameLease) {
+        assert!(self.frames[index].is_none());
+        self.frames[index] = Some(frames);
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+pub(super) const LEASE_PAGES: usize = PAGES + 1;
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+pub(super) const LEASE_BYTES: usize = LEASE_PAGES * PAGE;
+
+/// Exclusive early RAM ownership. Not copyable and never minted from a
+/// user-supplied physical address. Retiring moves it out of the process.
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+pub(super) struct FrameLease {
+    base: usize,
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+impl FrameLease {
+    pub(super) fn base(&self) -> usize {
+        self.base
     }
 }
 

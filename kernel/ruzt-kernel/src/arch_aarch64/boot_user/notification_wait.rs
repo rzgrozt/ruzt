@@ -294,3 +294,10 @@ pub(super) fn verify(image: &InitialImage) {
         let _ = writeln!(Serial, "ruzt-aarch64: blocking notification {detail}");
     }
 }
+
+pub(super) fn assert_quiescent() {
+    assert!(!ACTIVE_WAIT.load(Ordering::Relaxed));
+    let channel = CHANNEL.lock();
+    assert!(channel.waiter.is_none() && !channel.children_live);
+    assert_eq!(channel.pending, NotificationState::EMPTY);
+}
