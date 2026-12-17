@@ -104,6 +104,11 @@ The block supervisor replaces a failed service and retries a read once. Interrup
 
 ## Local checks
 
+Run `tools/verify-x86-kernel.sh` for the supported x86-64 host, bare-metal build,
+and local QEMU matrix. Use `--cet` separately on a KVM host that exposes both
+required CPU features. See [kernel verification](docs/x86-kernel-verification.md)
+for scope and interpretation.
+
 From the repository root, run the host tests for the ABI, capability types, x86_64 HAL, and kernel.
 
 ```sh

@@ -20,7 +20,8 @@ export RUZT_QEMU_BUILD_CACHE="$cache"
 printf '\n== Host library tests ==\n'
 cargo test --locked --lib \
   -p ruzt-abi -p ruzt-cap -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel \
-  -p ruzt-virtio -p ruzt-fs -p ruzt-fs-protocol -p ruzt-volume -p ruzt-seal
+  -p ruzt-virtio -p ruzt-fs -p ruzt-fs-protocol -p ruzt-volume \
+  -p ruzt-seal -p ruzt-sealed-checkpoint
 
 printf '\n== Image tooling tests ==\n'
 cargo test --locked -p ruzt-image
