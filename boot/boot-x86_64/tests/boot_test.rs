@@ -1509,6 +1509,7 @@ fn with_guest_artifacts_profile<T>(
         services,
         Services::SealedVolumeConsole
             | Services::SealedNormalVolumeConsole
+            | Services::TpmSealedVolumeConsole
             | Services::TpmUnsealVolumeConsole
             | Services::TpmRemountVolumeConsole
     ) {
