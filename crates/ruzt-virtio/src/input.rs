@@ -10,6 +10,22 @@ const AVAIL: usize = SIZE * 16;
 const USED: usize = 640;
 const DATA: usize = 1024;
 const REQUIRED_HIGH: u32 = 3; // VERSION_1 and ACCESS_PLATFORM
+/// Identify supported single-function devices by capabilities, never names,
+/// PCI order or a specific keyboard layout. Combined seats and absolute
+/// pointer devices need a richer protocol and are intentionally not treated
+/// as a second supported relative device.
+pub fn classify(keys: &[u8], relative: &[u8]) -> Option<Source> {
+    let keyboard = keys.iter().take(32).enumerate().any(|(i, b)| {
+        // Code zero is reserved, and mouse buttons start above this range.
+        (if i == 0 { *b & !1 } else { *b }) != 0
+    });
+    let pointer = relative.first().is_some_and(|b| b & 3 == 3);
+    match (keyboard, pointer) {
+        (true, false) => Some(Source::Keyboard),
+        (false, true) => Some(Source::Pointer),
+        _ => None,
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Raw {
     pub kind: u16,

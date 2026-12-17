@@ -208,3 +208,16 @@ fn reports_preserve_motion_before_buttons_and_drop_partial_state() {
     });
     assert_eq!(out, Some(Event::Reset));
 }
+
+#[test]
+fn classifies_capabilities_without_keymap_and_rejects_unsupported_roles() {
+    let mut keys = [0; 128];
+    keys[0] = 1;
+    assert_eq!(classify(&keys, &[]), None); // Reserved key zero.
+    keys[0x110 / 8] = 1;
+    assert_eq!(classify(&keys, &[3]), Some(Source::Pointer));
+    assert_eq!(classify(&keys, &[1]), None); // Missing Y.
+    keys[2] = 0x80;
+    assert_eq!(classify(&keys, &[]), Some(Source::Keyboard));
+    assert_eq!(classify(&keys, &[3]), None); // Cannot lose half a combined seat.
+}

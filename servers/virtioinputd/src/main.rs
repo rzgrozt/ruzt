@@ -5,12 +5,12 @@
 #![no_main]
 #![deny(unsafe_code)]
 use ruzt_abi::{
-    input::{self, Source},
+    input::{self},
     IpcMessage, WAIT_ENDPOINT_CLOSED, WAIT_IRQ, WAIT_MESSAGE,
 };
 use ruzt_driver_sdk::virtio::{open, PciTransport, IRQ};
 use ruzt_virtio::{
-    input::{Queue, Raw, Reports, SIZE},
+    input::{classify, Queue, Raw, Reports, SIZE},
     transport::{Error, Transport},
 };
 #[no_mangle]
@@ -22,22 +22,21 @@ pub extern "C" fn _start() -> ! {
     ruzt_runtime::runtime_init(main)
 }
 
-fn supports(io: &mut PciTransport, kind: u8, code: u16) -> Result<bool, Error> {
-    // Selection is private to our requester. A generation change invalidates
-    // the sampled bitmap; never trust a size larger than the specified union.
+fn bitmap(io: &mut PciTransport, kind: u8) -> Result<[u8; 128], Error> {
+    // Selection is private to this process. Reject a changing or oversized
+    // bitmap; padding beyond its advertised size means "not supported".
     for _ in 0..8 {
         io.config_write8(0, 0x11)?;
         io.config_write8(1, kind)?;
-        let gen = io.read8(21)?;
-        let size = io.config_read8(2)?;
-        if size > 128 {
-            return Err(Error::Bounds);
+        let generation = io.read8(21)?;
+        let size = usize::from(io.config_read8(2)?);
+        let mut bits = [0u8; 128];
+        let selected = bits.get_mut(..size).ok_or(Error::Bounds)?;
+        for (index, byte) in selected.iter_mut().enumerate() {
+            *byte = io.config_read8(8 + index as u64)?;
         }
-        let byte = code / 8;
-        let ok = byte < u16::from(size)
-            && (io.config_read8(8 + u64::from(byte))? & (1 << (code % 8))) != 0;
-        if io.read8(21)? == gen {
-            return Ok(ok);
+        if io.read8(21)? == generation {
+            return Ok(bits);
         }
     }
     Err(Error::Device)
@@ -64,14 +63,9 @@ fn main() -> ! {
     }
     let (mut io, dma) =
         open(input::DEVICE, input::MEMORY, 18, 12, 136).expect("map exclusive input device");
-    let source = if supports(&mut io, 2, 0).unwrap()
-        && supports(&mut io, 2, 1).unwrap()
-        && supports(&mut io, 1, 0x110).unwrap()
-    {
-        Source::Pointer
-    } else if supports(&mut io, 1, 30).unwrap() && supports(&mut io, 1, 57).unwrap() {
-        Source::Keyboard
-    } else {
+    let keys = bitmap(&mut io, 1).expect("read input key capability bitmap");
+    let relative = bitmap(&mut io, 2).expect("read input relative-axis capability bitmap");
+    let Some(source) = classify(&keys, &relative) else {
         ruzt_runtime::syscall::exit(20)
     };
     let mut q = Queue::new(io, dma).expect("initialize input event queue");
