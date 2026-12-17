@@ -16,6 +16,7 @@ const AF: u64 = 1 << 10;
 const INNER_SHAREABLE: u64 = 0b11 << 8;
 const NORMAL_MEMORY: u64 = 1 << 2;
 const READ_ONLY: u64 = 1 << 7;
+const USER_ACCESS: u64 = 1 << 6;
 const PXN: u64 = 1 << 53;
 const UXN: u64 = 1 << 54;
 
@@ -35,7 +36,7 @@ unsafe extern "C" {
     static __image_end: u8;
 }
 
-struct Serial;
+pub(super) struct Serial;
 impl Write for Serial {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         Pl011Uart.write_bytes(value.as_bytes());
@@ -73,7 +74,10 @@ fn enable_identity_map(platform: &crate::fdt::Platform) {
     let ro = (&raw const __ro_start).addr();
     let rw = (&raw const __rw_start).addr();
     let end = (&raw const __image_end).addr();
-    assert!(RAM <= text && text < ro && ro <= rw && rw < end && end <= RAM + 0x20_0000);
+    let user = crate::boot_user::layout();
+    assert!(RAM <= text && text < ro && ro <= rw && rw < user.text.start);
+    assert_eq!(end, user.stack.end);
+    assert!(end <= RAM + 0x20_0000);
     let (l1, l2_device, l2_ram, l3_uart, l3_image) = (
         &raw mut L1,
         &raw mut L2_DEVICE,
@@ -108,17 +112,23 @@ fn enable_identity_map(platform: &crate::fdt::Platform) {
         }
         entry(l2_ram, 0, l3_image.addr() as u64 | TABLE);
         for page in (text..end).step_by(PAGE) {
-            let protection = if page < ro {
-                READ_ONLY
+            let protection = if user.text.contains(&page) {
+                USER_ACCESS | READ_ONLY | PXN
+            } else if user.stack.contains(&page) {
+                USER_ACCESS | UXN | PXN
+            } else if page >= user.text.end {
+                continue; // stack guard
+            } else if page < ro {
+                READ_ONLY | UXN
             } else if page < rw {
-                READ_ONLY | PXN
+                READ_ONLY | PXN | UXN
             } else {
-                PXN
+                PXN | UXN
             };
             entry(
                 l3_image,
                 (page - RAM) / PAGE,
-                page as u64 | TABLE | AF | INNER_SHAREABLE | NORMAL_MEMORY | UXN | protection,
+                page as u64 | TABLE | AF | INNER_SHAREABLE | NORMAL_MEMORY | protection,
             );
         }
 
@@ -153,7 +163,10 @@ fn mapped<const WRITE: bool, const EL0: bool>(address: usize) -> bool {
     // SAFETY: EL1 permits non-accessing stage-1 translation queries. No
     // guessed virtual address is dereferenced; a fault is only reported in PAR.
     unsafe {
-        if EL0 {
+        if EL0 && WRITE {
+            asm!("at s1e0w, {addr}", "isb", "mrs {par}, par_el1",
+                 addr = in(reg) address, par = out(reg) par, options(nostack));
+        } else if EL0 {
             asm!("at s1e0r, {addr}", "isb", "mrs {par}, par_el1",
                  addr = in(reg) address, par = out(reg) par, options(nostack));
         } else if WRITE {
@@ -175,7 +188,11 @@ fn check_early_map() {
     assert!(mapped::<false, false>(ro) && !mapped::<true, false>(ro));
     assert!(mapped::<true, false>(rw) && mapped::<true, false>(UART));
     assert!(!mapped::<false, true>(text) && !mapped::<false, true>(rw));
+    assert!(!mapped::<false, true>(UART));
     assert!(!mapped::<false, false>(RAM) && !mapped::<false, false>(UART + PAGE));
+    let user = crate::boot_user::layout();
+    assert!(mapped::<false, true>(user.text.start) && !mapped::<true, true>(user.text.start));
+    assert!(mapped::<true, true>(user.stack.start) && !mapped::<false, true>(user.text.end));
 }
 
 fn discover_platform() -> crate::fdt::Platform {
@@ -231,6 +248,7 @@ extern "C" fn rust_entry() -> ! {
         Serial,
         "ruzt-aarch64: two EL1 stacks resumed both continuations"
     );
+    crate::boot_user::verify_el0();
     let _ = writeln!(Serial, "ruzt-aarch64: bootstrap complete");
     // SAFETY: QEMU virt (nonsecure, virtualization=off) offers the PSCI
     // HVC conduit to its EL1 guest. SYSTEM_OFF takes no pointer arguments.

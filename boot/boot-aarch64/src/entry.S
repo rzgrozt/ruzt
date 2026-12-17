@@ -43,8 +43,15 @@ exception_vectors:
     .balign 128
     b .Lirq_spx
     .balign 128
-    // FIQ/SError and all lower EL or AArch32 slots fail closed.
-    .rept 10
+    // EL1 FIQ/SError fail closed. EL0 AArch64 synchronous traps are
+    // handled by the bounded bootstrap syscall/fault dispatcher.
+    .rept 2
+    b .Lunexpected
+    .balign 128
+    .endr
+    b boot_el0_vector
+    .balign 128
+    .rept 7
     b .Lunexpected
     .balign 128
     .endr
