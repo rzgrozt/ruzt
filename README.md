@@ -162,8 +162,12 @@ wait on one QEMU vCPU:
 cargo test --locked -p boot-x86_64 --test boot_test -- test_x86_preserves_x87_and_xmm_across_a_user_wait --exact
 ```
 
-This fixture does not test live SIMD state during forced SMP migration,
-all instruction extensions or encrypted-volume readiness.
+The four-vCPU BIOS, UEFI and optional KVM/CET SMP fixtures also check
+that scheduler workers preserve their own x87 stack value and control
+word, XMM0, XMM15 and MXCSR. The marker requires at least one tested worker
+to resume on a different CPU. That check uses the same context switch as
+ring 3, but does not itself establish ring-3 migration or encrypted-volume
+readiness. AVX and other extended state remain unsupported.
 
 ## Graphical boot
 

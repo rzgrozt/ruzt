@@ -15,6 +15,8 @@ use crate::cap::object::{self, KObjectId};
 use crate::ipc::{self, Packet, ReceiveSlots};
 use crate::transaction;
 
+mod fp;
+
 const SECONDARIES: usize = 3;
 static LEADER: AtomicUsize = AtomicUsize::new(0);
 static PARENTS: AtomicUsize = AtomicUsize::new(0);
@@ -66,6 +68,7 @@ pub(crate) fn verify() {
             crate::serial_println!(
                 "SMP scheduler migrated a saved worker and reaped all worker stacks"
             );
+            crate::serial_println!("SMP worker preserved its x87, XMM0, XMM15 and MXCSR state across migration");
             crate::serial_println!("SMP heap released a CPU-local allocation after migration");
             return;
         }
@@ -235,14 +238,11 @@ fn parent() -> ! {
     // Every secondary is executing a parent when the children are queued.
     // After the yield, each child owns the CPU and its parent is stealable.
     spawn_worker(child);
-    {
-        let _interrupts = X86_64Cpu::disable_interrupts();
-        super::yield_thread();
-    }
+    let fp_migrated = fp::verify_yield(id);
     assert_eq!(current_thread_id(), id);
     assert_eq!(*local, id);
     drop(local);
-    if current_cpu() != cpu {
+    if fp_migrated {
         MIGRATED.store(true, Ordering::Release);
     }
     retire_current_worker();
