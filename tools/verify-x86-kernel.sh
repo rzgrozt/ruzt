@@ -39,6 +39,9 @@ cargo build --locked --target x86_64-unknown-none --lib \
 printf '\n== BIOS, UEFI, userspace and device fixtures (disposable QEMU guests) ==\n'
 cargo test --locked -p boot-x86_64 --test boot_test -- --nocapture --test-threads="$qemu_threads"
 
+printf '\n== Ordinary optimized BIOS and UEFI smoke (no guest test features) ==\n'
+cargo test --locked -p boot-x86_64 --test release_boot -- --nocapture
+
 if (( cet )); then
   printf '\n== Optional CET: KVM must expose both IBT and user shadow stacks ==\n'
   cargo test --locked -p boot-x86_64 --test boot_test -- test_cet_under_kvm \
