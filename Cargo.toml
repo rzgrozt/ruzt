@@ -7,6 +7,7 @@ members = [
     "hal/ruzt-hal-x86_64",
     "hal/ruzt-hal-aarch64",
     "crates/ruzt-abi",
+    "crates/ruzt-elf",
     "crates/ruzt-cap",
     "crates/ruzt-runtime",
     "crates/ruzt-ipc",

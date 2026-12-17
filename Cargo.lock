@@ -800,6 +800,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruzt-elf"
+version = "0.1.0"
+dependencies = [
+ "ruzt-abi",
+]
+
+[[package]]
 name = "ruzt-fs"
 version = "0.1.0"
 dependencies = [
@@ -876,6 +883,7 @@ dependencies = [
  "noto-sans-mono-bitmap",
  "ruzt-abi",
  "ruzt-cap",
+ "ruzt-elf",
  "ruzt-hal",
  "ruzt-hal-aarch64",
  "ruzt-hal-x86_64",

@@ -6,14 +6,9 @@ use alloc::vec::Vec;
 use ruzt_abi::ErrorCode;
 use ruzt_hal::mem::PageFlags;
 
-const ELF_HEADER_SIZE: usize = 64;
-const PROGRAM_HEADER_SIZE: usize = 56;
-const PAGE_MASK: u64 = 0xFFF;
+use ruzt_elf::{read, read_u16, read_u32, read_u64, Elf64, Machine};
+
 const USER_ADDRESS_LIMIT: u64 = 1 << 47;
-const PT_LOAD: u32 = 1;
-const PF_X: u32 = 1;
-const PF_W: u32 = 2;
-const PF_R: u32 = 4;
 
 /// A parsed executable image ready for address-space construction.
 #[derive(Debug)]
@@ -39,51 +34,43 @@ pub struct LoadedSegment {
     pub flags: PageFlags,
 }
 
-struct ElfHeader {
-    entry_point: u64,
-    program_headers: core::ops::Range<usize>,
-}
-
 /// Parse a little-endian x86_64 ELF executable without pointer reinterpretation.
-///
 /// # Errors
-///
 /// Returns [`ErrorCode::BadMessage`] for malformed or unsupported input and
 /// [`ErrorCode::NoMemory`] if segment metadata cannot be allocated.
 pub fn load_elf(bytes: &'static [u8]) -> Result<LoadedElf, ErrorCode> {
-    let header = parse_header(bytes, 2)?;
-    let program_header_count = header.program_headers.len() / PROGRAM_HEADER_SIZE;
+    let elf = Elf64::parse(bytes, Machine::X86_64, 2)?;
     let mut segments = Vec::new();
     segments
-        .try_reserve(program_header_count)
+        .try_reserve(elf.program_headers().len())
         .map_err(|_| ErrorCode::NoMemory)?;
     let mut entry_is_executable = false;
-
-    for offset in header.program_headers.step_by(PROGRAM_HEADER_SIZE) {
-        let end = offset
-            .checked_add(PROGRAM_HEADER_SIZE)
-            .ok_or(ErrorCode::BadMessage)?;
-        let program_header = bytes.get(offset..end).ok_or(ErrorCode::BadMessage)?;
-        if read_u32(program_header, 0)? != PT_LOAD {
-            continue;
-        }
-
-        let segment = parse_load_segment(bytes, program_header)?;
-        let segment_end = segment
+    for segment in elf.load_segments(4096, USER_ADDRESS_LIMIT) {
+        let segment = segment?;
+        let end = segment
             .vaddr
             .checked_add(segment.mem_size)
             .ok_or(ErrorCode::BadMessage)?;
-        entry_is_executable |= segment.flags.contains(PageFlags::EXECUTABLE)
-            && (segment.vaddr..segment_end).contains(&header.entry_point);
-        segments.push(segment);
+        let mut flags = PageFlags::PRESENT;
+        if segment.writable {
+            flags |= PageFlags::WRITABLE;
+        }
+        if segment.executable {
+            flags |= PageFlags::EXECUTABLE;
+        }
+        entry_is_executable |= segment.executable && (segment.vaddr..end).contains(&elf.entry);
+        segments.push(LoadedSegment {
+            vaddr: segment.vaddr,
+            mem_size: segment.mem_size,
+            data: segment.data,
+            flags,
+        });
     }
-
     if !entry_is_executable {
         return Err(ErrorCode::BadMessage);
     }
-
     Ok(LoadedElf {
-        entry_point: header.entry_point,
+        entry_point: elf.entry,
         segments,
         stack_size: 128 * 1024,
     })
@@ -100,8 +87,8 @@ fn kernel_ibt_property(bytes: &[u8]) -> Result<bool, ErrorCode> {
     if !matches!(kind, 2 | 3) {
         return Err(ErrorCode::BadMessage);
     }
-    let header = parse_header(bytes, kind)?;
-    for ph in bytes[header.program_headers].chunks_exact(PROGRAM_HEADER_SIZE) {
+    let elf = Elf64::parse(bytes, Machine::X86_64, kind)?;
+    for ph in elf.program_headers() {
         if read_u32(ph, 0)? != PT_GNU_PROPERTY {
             continue;
         }
@@ -129,110 +116,6 @@ fn kernel_ibt_property(bytes: &[u8]) -> Result<bool, ErrorCode> {
         }
     }
     Ok(false)
-}
-
-fn parse_header(bytes: &[u8], kind: u16) -> Result<ElfHeader, ErrorCode> {
-    if bytes.len() < ELF_HEADER_SIZE
-        || bytes[..4] != *b"\x7fELF"
-        || bytes[4] != 2
-        || bytes[5] != 1
-        || bytes[6] != 1
-        || read_u16(bytes, 16)? != kind
-        || read_u16(bytes, 18)? != 62
-        || read_u32(bytes, 20)? != 1
-        || usize::from(read_u16(bytes, 52)?) != ELF_HEADER_SIZE
-        || usize::from(read_u16(bytes, 54)?) != PROGRAM_HEADER_SIZE
-    {
-        return Err(ErrorCode::BadMessage);
-    }
-
-    let table_start = usize::try_from(read_u64(bytes, 32)?)
-        .map_err(|_| ErrorCode::BadMessage)?;
-    let table_size = usize::from(read_u16(bytes, 56)?)
-        .checked_mul(PROGRAM_HEADER_SIZE)
-        .ok_or(ErrorCode::BadMessage)?;
-    let table_end = table_start
-        .checked_add(table_size)
-        .filter(|end| *end <= bytes.len())
-        .ok_or(ErrorCode::BadMessage)?;
-
-    Ok(ElfHeader {
-        entry_point: read_u64(bytes, 24)?,
-        program_headers: table_start..table_end,
-    })
-}
-
-fn parse_load_segment(
-    bytes: &'static [u8],
-    program_header: &[u8],
-) -> Result<LoadedSegment, ErrorCode> {
-    let raw_flags = read_u32(program_header, 4)?;
-    if raw_flags & !(PF_X | PF_W | PF_R) != 0 || raw_flags & (PF_X | PF_W) == PF_X | PF_W {
-        return Err(ErrorCode::BadMessage);
-    }
-
-    let file_offset = read_u64(program_header, 8)?;
-    let vaddr = read_u64(program_header, 16)?;
-    let file_size = read_u64(program_header, 32)?;
-    let mem_size = read_u64(program_header, 40)?;
-    if file_size > mem_size {
-        return Err(ErrorCode::BadMessage);
-    }
-
-    let segment_end = vaddr.checked_add(mem_size).ok_or(ErrorCode::BadMessage)?;
-    let mapped_end = segment_end
-        .checked_add(PAGE_MASK)
-        .map(|end| end & !PAGE_MASK)
-        .filter(|end| *end <= USER_ADDRESS_LIMIT)
-        .ok_or(ErrorCode::BadMessage)?;
-    if vaddr >= USER_ADDRESS_LIMIT || mapped_end > USER_ADDRESS_LIMIT {
-        return Err(ErrorCode::BadMessage);
-    }
-
-    let data_start = usize::try_from(file_offset).map_err(|_| ErrorCode::BadMessage)?;
-    let data_length = usize::try_from(file_size).map_err(|_| ErrorCode::BadMessage)?;
-    let data_end = data_start
-        .checked_add(data_length)
-        .ok_or(ErrorCode::BadMessage)?;
-    let data = bytes
-        .get(data_start..data_end)
-        .ok_or(ErrorCode::BadMessage)?;
-
-    let mut flags = PageFlags::PRESENT;
-    if raw_flags & PF_W != 0 {
-        flags |= PageFlags::WRITABLE;
-    }
-    if raw_flags & PF_X != 0 {
-        flags |= PageFlags::EXECUTABLE;
-    }
-
-    Ok(LoadedSegment {
-        vaddr,
-        mem_size,
-        data,
-        flags,
-    })
-}
-
-fn read<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], ErrorCode> {
-    let end = offset.checked_add(N).ok_or(ErrorCode::BadMessage)?;
-    bytes
-        .get(offset..end)
-        .ok_or(ErrorCode::BadMessage)?
-        .try_into()
-        .map_err(|_| ErrorCode::BadMessage)
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, ErrorCode> {
-    Ok(u16::from_le_bytes(read(bytes, offset)?))
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, ErrorCode> {
-    Ok(u32::from_le_bytes(read(bytes, offset)?))
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, ErrorCode> {
-    Ok(u64::from_le_bytes(read(bytes, offset)?))
 }
 
 #[cfg(test)]
