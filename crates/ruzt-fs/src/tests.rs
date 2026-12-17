@@ -205,3 +205,109 @@ fn handles_and_edits_cannot_cross_store_instances() {
     assert_eq!(first.read(write_only, 0, &mut [0; 8]), Err(Error::Denied));
     assert_eq!(first.info(write_only).unwrap().id, file.object_id());
 }
+
+#[test]
+fn catalog_restores_committed_objects_with_new_authority_and_preserved_id_history() {
+    let mut source = store();
+    let root = source.root();
+    source.create(root, "discard", Kind::File).unwrap();
+    let folder = source.create(root, "Folder", Kind::Folder).unwrap();
+    let file = document(&mut source, folder, "draft", b"saved");
+    source.rename(folder, "draft", "書類").unwrap();
+    let last = source.create(root, "last", Kind::File).unwrap();
+    source.remove(root, "discard").unwrap();
+    source.remove(root, "last").unwrap();
+    let catalog = source.catalog().unwrap();
+    let pending = source.begin_edit(file, 2).unwrap();
+    source.edit_write(pending, 0, b"never committed").unwrap();
+    assert_eq!(source.catalog().unwrap(), catalog);
+    let mut files = source.committed_files();
+    let mut restored = MemoryStore::restore(Limits::default(), &catalog, |info, data| {
+        let (original, bytes) = files.next().unwrap();
+        assert_eq!(original, info);
+        data.copy_from_slice(bytes);
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert!(files.next().is_none());
+    assert_eq!(restored.catalog().unwrap(), catalog);
+    assert_eq!(restored.generation(), source.generation());
+    assert_eq!(restored.info(file), Err(Error::Denied));
+    assert!(restored.commit(pending).is_err());
+    let folder = restored.lookup(restored.root(), "Folder").unwrap();
+    let reopened = restored.lookup(folder, "書類").unwrap();
+    assert_eq!(restored.info(reopened), source.info(file));
+    assert_eq!(content(&restored, reopened), b"saved");
+    let new = restored.create(folder, "new", Kind::File).unwrap();
+    assert!(new.object_id() > last.object_id());
+}
+
+#[test]
+fn corrupt_catalog_is_rejected_before_reading_any_payload() {
+    let mut source = store();
+    let root = source.root();
+    document(&mut source, root, "a", b"hello");
+    document(&mut source, root, "b", b"world");
+    let catalog = source.catalog().unwrap();
+    let reject = |bytes: &[u8]| {
+        assert!(
+            MemoryStore::restore::<()>(Limits::default(), bytes, |_, _| panic!(
+                "invalid catalog reached payload reader"
+            ))
+            .is_err()
+        );
+    };
+    for len in 0..catalog.len() {
+        reject(&catalog[..len]);
+    }
+    let mut trailing = catalog.clone();
+    trailing.push(0);
+    reject(&trailing);
+    // First and second file follow the 32-byte header and 40-byte root.
+    let first = 72;
+    let second = first + 41;
+    for (offset, value) in [
+        (0, 0),
+        (7, 2),
+        (8, 0),
+        (16, 3),
+        (24, 255),
+        (32, 2),
+        (40, 1),
+        (48, 2),
+        (56, 1),
+        (64, 1),
+        (first + 8, 0),
+        (first + 16, 0),
+        (first + 16, 1),
+        (first + 16, 4),
+        (first + 32, 9),
+        (first + 34, 1),
+        (first + 40, 255),
+        (second, 2),
+        (second + 8, 2),
+        (second + 8, 3),
+        (second + 40, b'a'),
+        (second + 40, b'/'),
+    ] {
+        let mut broken = catalog.clone();
+        broken[offset] = value;
+        reject(&broken);
+    }
+    let mut oversized = catalog.clone();
+    oversized[second + 24..second + 32].fill(255);
+    reject(&oversized);
+    let limits = Limits {
+        file_bytes: 5,
+        total_bytes: 9,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        MemoryStore::restore::<()>(limits, &catalog, |_, _| unreachable!()),
+        Err(catalog::CatalogError::Limit)
+    ));
+    assert!(matches!(
+        MemoryStore::restore(Limits::default(), &catalog, |_, _| Err(42)),
+        Err(catalog::CatalogError::Payload(42))
+    ));
+}

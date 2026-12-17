@@ -8,6 +8,8 @@
 
 extern crate alloc;
 
+pub mod catalog;
+
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -399,7 +401,8 @@ impl MemoryStore {
             .checked_add(1)
             .ok_or(Error::NoSpace)?;
         self.objects[parent].version = version;
-        self.objects.swap_remove(index);
+        // Maintain creation order for the persistent object catalog.
+        self.objects.remove(index);
         self.edits.retain(|edit| edit.file != id);
         self.generation = generation;
         Ok(id)

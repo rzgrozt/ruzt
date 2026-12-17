@@ -1,0 +1,11 @@
+[package]
+name = "ruzt-image"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ruzt-volume = { path = "../../crates/ruzt-volume" }
+ruzt-fs = { path = "../../crates/ruzt-fs" }
+
+[dev-dependencies]
+tempfile = "3"

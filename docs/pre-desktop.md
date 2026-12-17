@@ -32,6 +32,8 @@ The `ruzt-fs` operation core now has a volatile memory backend. Sealed, instance
 
 The unprivileged QEMU client receives only a Documents folder, memory and a completion endpoint. It creates, reads, edits and renames a document, exercises concurrent commits and checks read-only grants. The supervisor checks abandoned and expired edits, revoked frames, clean restart, obsolete grants and budget reclamation. Normal BIOS and UEFI launcher checks processed Space and preserved the disposable disk hash. All 112 host tests passed. Ten default QEMU tests passed together and the filesystem fixture passed separately after fixing the destination slot for a lookup expected to fail. The two optional CET tests were excluded.
 
+The [RuztFS v0 development volume](ruztfs-v0.md) adds copy-on-write commits, host-side retained snapshots, fault-injected recovery, and optional native persistent mounting. This closes the plaintext durability proof, not encrypted user-data acceptance. The normal configuration remains volatile.
+
 1. Bound kernel capability metadata and make allocation fallible. Exercise minting, IPC batch rollback, deletion, revocation and independent-process access at the limit. Run host and QEMU regressions.
 2. Extend boot program registration, device discovery and driver supervision for independent service executables. Drivers receive only the PCI, IRQ, DMA and endpoint authorities they require. Validate replacement of a failed driver and rejection of obsolete service handles.
 3. Implement Rust VirtIO block I/O and the block service interface, including device geometry, request bounds, completion errors and durable flush. Exercise a disposable data disk across guest reboots. Keep DMA buffers alive through completion and reset.

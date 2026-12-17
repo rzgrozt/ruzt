@@ -10,6 +10,7 @@ pub const RESULT: u64 = 0x100;
 pub const TEST_REVOKED_BUFFER: u64 = 0x1000;
 pub const TEST_EXIT: u64 = 0x1001;
 pub const TEST_EXPIRE_EDITS: u64 = 0x1002;
+pub const TEST_CUT_AFTER_FLUSH: u64 = 0x1003;
 /// Save transactions expire after this much inactivity. Document handles persist.
 pub const EDIT_LEASE_NS: u64 = 30_000_000_000;
 

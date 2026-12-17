@@ -13,6 +13,8 @@ members = [
     "crates/ruzt-driver-sdk",
     "crates/ruzt-virtio",
     "crates/ruzt-fs",
+    "crates/ruzt-volume",
+    "tools/ruzt-image",
     "crates/ruzt-fs-protocol",
     "crates/ruzt-fs-client",
     "servers/rootsrv",

@@ -5,8 +5,13 @@
 extern crate alloc;
 use alloc::vec::Vec;
 use ruzt_abi::{cptr_path, CapRights, CapTransferSlot, ErrorCode};
-use ruzt_fs::{Access, Edit, Error, Handle, Kind, Limits, MemoryStore, ObjectId};
+use ruzt_fs::{Access, Edit, Error, Handle, Kind, ObjectId};
 use ruzt_fs_protocol::{Operation, Request, Response, Status};
+
+#[cfg(not(feature = "dev-volume"))]
+use ruzt_fs::{Limits, MemoryStore};
+#[cfg(feature = "dev-volume")]
+mod disk;
 
 const REQUEST: u64 = 0;
 const MEMORY: u64 = 1;
@@ -26,7 +31,10 @@ struct Grant {
     expires: Option<u64>,
 }
 struct Service {
+    #[cfg(not(feature = "dev-volume"))]
     store: MemoryStore,
+    #[cfg(feature = "dev-volume")]
+    store: disk::Mounted,
     grants: Vec<Option<Grant>>,
     next_badge: u64,
 }
@@ -51,10 +59,14 @@ fn main() -> ! {
         .expect("reserve bounded filesystem grant records");
     grants.resize(GRANTS, None);
     let mut service = Service {
+        #[cfg(feature = "dev-volume")]
+        store: disk::Mounted::open(),
+        #[cfg(not(feature = "dev-volume"))]
         store: MemoryStore::new(Limits::default()).expect("create volatile filesystem"),
         grants,
         next_badge: 1,
     };
+    #[cfg(not(feature = "dev-volume"))]
     ruzt_runtime::debug_print(format_args!("filesrv: volatile native filesystem ready\n"));
     loop {
         service.reap_edits();
@@ -79,6 +91,14 @@ fn main() -> ! {
             for index in 0..u64::from(message.cap_count) {
                 discard(REPLY + index);
             }
+            continue;
+        }
+        #[cfg(feature = "qemu-volume-test")]
+        if message.sender_badge == 0 && message.label == ruzt_fs_protocol::TEST_CUT_AFTER_FLUSH {
+            disk::CUT_AFTER_FLUSH.store(true, core::sync::atomic::Ordering::Relaxed);
+            discard(FRAME);
+            let _ = reply(Response::status(Status::Ok), None);
+            discard(REPLY);
             continue;
         }
         #[cfg(feature = "qemu-test")]
@@ -127,6 +147,12 @@ fn main() -> ! {
         discard(FRAME);
         match result {
             Ok((response, grant)) => {
+                // The service processes requests serially. On an uncertain
+                // write, discard the session before exposing any dirty state.
+                #[cfg(feature = "dev-volume")]
+                if service.store.0.save().is_err() {
+                    ruzt_runtime::syscall::exit(24);
+                }
                 let sent = reply(
                     response,
                     grant.map(|index| (index, service.grants[index].unwrap().badge)),

@@ -348,3 +348,29 @@ fn verify_reclaimed_budget() -> Result<(), ErrorCode> {
     }
     Ok(())
 }
+
+/// Pass the already attached block session to the sole filesystem client.
+/// The supervisor stops issuing requests before handing off these grants.
+#[cfg(feature = "dev-volume")]
+pub(super) fn delegate(endpoint: u64) -> Result<(), ErrorCode> {
+    let mut grants = IpcMessage {
+        cap_count: 3,
+        ..IpcMessage::default()
+    };
+    for (entry, (index, rights)) in grants.caps.iter_mut().zip([
+        (REQUEST, CapRights::WRITE),
+        (REPLY, CapRights::READ),
+        (SHARED, CapRights::READ.union(CapRights::WRITE)),
+    ]) {
+        *entry = CapTransferSlot {
+            cptr: slot(index),
+            rights,
+            badge: 0,
+        };
+    }
+    ruzt_ipc::send_until(
+        endpoint,
+        &grants,
+        ruzt_runtime::syscall::monotonic_ns()? + 2_000_000_000,
+    )
+}

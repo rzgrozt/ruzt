@@ -427,6 +427,8 @@ enum Services {
     ExitingConsole,
     BlockConsole,
     FilesystemConsole,
+    VolumeConsole,
+    MountedVolume,
 }
 
 #[test]
@@ -721,6 +723,14 @@ fn build_firmware_image(
                 "--features",
                 "rootsrv/qemu-block-test,virtioblkd/qemu-restart-test",
             ]),
+            Services::MountedVolume => build.args([
+                "--features",
+                "rootsrv/dev-volume,filesrv/dev-volume",
+            ]),
+            Services::VolumeConsole => build.args([
+                "--features",
+                "rootsrv/qemu-volume-test,filesrv/qemu-volume-test",
+            ]),
             Services::FilesystemConsole => build.args([
                 "-p",
                 "fsprobe",
@@ -804,11 +814,15 @@ fn start_guest(disk_image: &Path, serial_path: &Path) -> Guest {
 }
 
 fn start_guest_with_devices(disk_image: &Path, serial_path: &Path, devices: &[&str]) -> Guest {
+    let mut command = Command::new("timeout");
+    command.arg(GUEST_TIMEOUT.as_secs().to_string()).arg("qemu-system-x86_64");
+    launch_guest(command, disk_image, serial_path, devices)
+}
+
+fn launch_guest(mut command: Command, disk_image: &Path, serial_path: &Path, devices: &[&str]) -> Guest {
     let slot = qemu_slot();
     Guest {
-        child: Command::new("timeout")
-            .arg(GUEST_TIMEOUT.as_secs().to_string())
-            .args(["qemu-system-x86_64", "-drive"])
+        child: command.arg("-drive")
             .arg(format!("format=raw,file={}", disk_image.display()))
             .arg("-serial")
             .arg(format!("file:{}", serial_path.display()))
@@ -881,4 +895,123 @@ fn assert_markers(serial: &str, markers: &[&str]) {
             "Missing or out-of-order serial marker {marker:?}:\n{serial}"
         );
     }
+}
+
+#[test]
+fn test_ruztfs_reopens_committed_document_across_guests() {
+    let temp = tempfile::tempdir().unwrap();
+    let boot = build_image(temp.path(), "qemu-rootsrv-test", Services::VolumeConsole);
+    let path = temp.path().join("disposable-volume.img");
+    ruzt_image::create(&path, 16).unwrap();
+    let drive = format!(
+        "if=none,id=native,format=raw,cache=writeback,file={}",
+        path.display()
+    );
+    let devices = [
+        "-machine",
+        "q35",
+        "-cpu",
+        "max",
+        "-device",
+        "intel-iommu,caching-mode=on,intremap=on",
+        "-drive",
+        &drive,
+        "-device",
+        "virtio-blk-pci,drive=native,addr=5,disable-legacy=on,iommu_platform=on",
+    ];
+    for (i, marker) in [
+        "rootsrv: interrupted save returned no success acknowledgement",
+        "rootsrv: RuztFS recovered the same document identity, version and bytes after reboot",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let serial_path = temp.path().join(format!("volume-{i}.log"));
+        {
+            // Keep a direct handle to this fixture's QEMU process so termination
+            // cannot target a timeout wrapper, another guest or the host.
+            let mut guest = launch_guest(Command::new("qemu-system-x86_64"), &boot, &serial_path, &devices);
+            let serial = wait_for_serial(
+                &mut guest.child,
+                &serial_path,
+                marker,
+                Instant::now() + BOOT_TIMEOUT,
+            );
+            assert_markers(
+                &serial,
+                &[
+                    "rootsrv: isolated VirtIO block service ready",
+                    "filesrv: mounted unencrypted RuztFS v0 development volume",
+                    marker,
+                ],
+            );
+            if i == 0 {
+                assert_markers(
+                    &serial,
+                    &[
+                        "rootsrv: RuztFS acknowledged a flushed multi-block document",
+                        "filesrv: interrupted replacement after data flush before checkpoint publication",
+                        marker,
+                    ],
+                );
+                // Do not ask the monitor to quit gracefully on this boot.
+                guest.child.kill().expect("terminate only the disposable QEMU guest");
+                let stopped = guest.child.wait().expect("reap the terminated guest");
+                assert!(!stopped.success());
+            }
+        }
+        let v = ruzt_image::open_read_only(&path).unwrap();
+        let store = v.store().unwrap();
+        let file = store.lookup(store.root(), "memo").unwrap();
+        let info = store.info(file).unwrap();
+        assert_eq!((info.id.0, info.version, info.bytes), (2, 2, 4100));
+        let mut data = [0; 4100];
+        assert_eq!(store.read(file, 0, &mut data).unwrap(), (4100, 2));
+        assert_eq!(data[..4096], [0x51; 4096]);
+        assert_eq!(&data[4096..], b"tail");
+    }
+}
+
+#[test]
+fn test_native_volume_mount_without_test_rpc_leaves_image_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let boot = build_image(temp.path(), "qemu-rootsrv-test", Services::MountedVolume);
+    let path = temp.path().join("normal-volume.img");
+    ruzt_image::create(&path, 2).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let drive = format!(
+        "if=none,id=native,format=raw,cache=writeback,file={}",
+        path.display()
+    );
+    let devices = [
+        "-machine",
+        "q35",
+        "-cpu",
+        "max",
+        "-device",
+        "intel-iommu,caching-mode=on,intremap=on",
+        "-drive",
+        &drive,
+        "-device",
+        "virtio-blk-pci,drive=native,addr=5,disable-legacy=on,iommu_platform=on",
+    ];
+    let serial_path = temp.path().join("normal-volume.log");
+    {
+        let mut guest = start_guest_with_devices(&boot, &serial_path, &devices);
+        let serial = wait_for_serial(
+            &mut guest.child,
+            &serial_path,
+            "rootsrv: supervised native development volume ready",
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        assert_markers(
+            &serial,
+            &[
+                "rootsrv: isolated VirtIO block service ready",
+                "filesrv: mounted unencrypted RuztFS v0 development volume",
+                "rootsrv: supervised native development volume ready",
+            ],
+        );
+    }
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }

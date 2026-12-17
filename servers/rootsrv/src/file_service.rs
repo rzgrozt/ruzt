@@ -1,4 +1,4 @@
-//! Supervisor for the volatile native filesystem. Persistent mounting follows.
+//! Supervises the volatile filesystem or an explicitly enabled native development volume.
 
 use ruzt_abi::{
     cptr_path, CapRights, CapTransferSlot, ErrorCode, IpcMessage, RetypeKind,
@@ -35,10 +35,17 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(REPLY), RetypeKind::Endpoint)?;
     ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(FRAME), RetypeKind::Frame)?;
     spawn()?;
+    #[cfg(feature = "dev-volume")]
+    super::block_service::delegate(slot(REQUEST))?;
     let root = client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))?;
     assert_eq!(root.response.status, Status::Ok);
     #[cfg(feature = "qemu-fs-test")]
     verify()?;
+    #[cfg(feature = "qemu-volume-test")]
+    verify_volume()?;
+    #[cfg(feature = "dev-volume")]
+    super::write_line("rootsrv: supervised native development volume ready");
+    #[cfg(not(feature = "dev-volume"))]
     super::write_line("rootsrv: supervised volatile native filesystem ready");
     Ok(())
 }
@@ -68,7 +75,7 @@ fn spawn() -> Result<(), ErrorCode> {
     result
 }
 
-#[cfg(feature = "qemu-fs-test")]
+#[cfg(any(feature = "qemu-fs-test", feature = "qemu-volume-test"))]
 fn named(operation: Op, name: &[u8]) -> Request {
     let mut request = Request::new(operation);
     request.name_len = name.len() as u16;
@@ -363,5 +370,101 @@ fn verify() -> Result<(), ErrorCode> {
     super::write_line(
         "rootsrv: volatile filesystem restarted with reclaimed memory and obsolete grants rejected",
     );
+    Ok(())
+}
+
+#[cfg(feature = "qemu-volume-test")]
+fn verify_volume() -> Result<(), ErrorCode> {
+    const FILE: u8 = 10;
+    const EDIT: u8 = 11;
+    let name = b"memo";
+    let lookup = client().call(slot(ROOT), named(Op::Lookup, name), name, Some(slot(FILE)))?;
+    if lookup.response.status == Status::NotFound {
+        let mut create = named(Op::Create, name);
+        create.kind = 1;
+        let file = client().call(slot(ROOT), create, name, Some(slot(FILE)))?;
+        assert_eq!(file.response.status, Status::Ok);
+        let mut begin = Request::new(Op::Begin);
+        begin.expected_version = 1;
+        assert_eq!(
+            client()
+                .call(slot(FILE), begin, b"", Some(slot(EDIT)))?
+                .response
+                .status,
+            Status::Ok
+        );
+        let mut write = Request::new(Op::Write);
+        write.count = 4096;
+        assert_eq!(
+            client()
+                .call(slot(EDIT), write, &[0x51; 4096], None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        write.value = 4096;
+        write.count = 4;
+        assert_eq!(
+            client()
+                .call(slot(EDIT), write, b"tail", None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        let committed = client().call(slot(EDIT), Request::new(Op::Commit), b"", None)?;
+        assert_eq!(committed.response.info.unwrap().version, 2);
+        super::write_line("rootsrv: RuztFS acknowledged a flushed multi-block document");
+        begin.expected_version = 2;
+        assert_eq!(
+            client()
+                .call(slot(FILE), begin, b"", Some(slot(EDIT)))?
+                .response
+                .status,
+            Status::Ok
+        );
+        write.value = 0;
+        assert_eq!(
+            client()
+                .call(slot(EDIT), write, b"lost", None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        let mut cut = Request::new(Op::Info).message();
+        cut.label = ruzt_fs_protocol::TEST_CUT_AFTER_FLUSH;
+        assert_eq!(
+            client().exchange(slot(REQUEST), cut, None)?.response.status,
+            Status::Ok
+        );
+        assert!(client()
+            .call(slot(EDIT), Request::new(Op::Commit), b"", None)
+            .is_err());
+        let status = ruzt_ipc::wait_process(slot(STATUS))?;
+        assert_eq!((status.kind, status.code), (ruzt_abi::PROCESS_EXITED, 25));
+        super::write_line("rootsrv: interrupted save returned no success acknowledgement");
+    } else {
+        assert_eq!(lookup.response.status, Status::Ok);
+        let info = lookup.response.info.unwrap();
+        assert_eq!((info.id.0, info.version, info.bytes), (2, 2, 4100));
+        let mut read = Request::new(Op::Read);
+        read.count = 4096;
+        assert_eq!(
+            client().call(slot(FILE), read, b"", None)?.response.count,
+            4096
+        );
+        let mut data = [0; 4096];
+        client().read_buffer(&mut data)?;
+        assert!(data.iter().all(|b| *b == 0x51));
+        read.value = 4096;
+        assert_eq!(
+            client().call(slot(FILE), read, b"", None)?.response.count,
+            4
+        );
+        client().read_buffer(&mut data[..4])?;
+        assert_eq!(&data[..4], b"tail");
+        super::write_line(
+            "rootsrv: RuztFS recovered the same document identity, version and bytes after reboot",
+        );
+    }
     Ok(())
 }
