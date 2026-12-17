@@ -17,6 +17,7 @@ export QEMU_SYSTEM_AARCH64="$qemu"
 
 printf '\n== AArch64 FDT, image and architecture host tests ==\n'
 cargo test --locked -p ruzt-kernel --lib aarch64::
+cargo test --locked -p ruzt-kernel --lib boot_memory::
 cargo test --locked -p ruzt-elf -p ruzt-hal-aarch64 --lib
 
 printf '\n== Strict lint of maintained AArch64 kernel and boot programs ==\n'

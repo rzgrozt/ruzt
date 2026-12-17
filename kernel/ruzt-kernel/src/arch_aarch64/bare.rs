@@ -1,5 +1,5 @@
 //! Minimal EL1 state and identity mappings for the QEMU virt bootstrap only.
-use super::boot_image::{InitialImage, Page, APP_MIN, STACK, STACK_PHYS_OFFSET, TASK_PHYS};
+use super::boot_image::{InitialImage, Page, APP_MIN, STACK, STACK_PHYS_OFFSET};
 use core::{
     arch::asm,
     fmt::{self, Write},
@@ -144,7 +144,7 @@ fn enable_identity_map(platform: &super::fdt::Platform, image: &InitialImage) {
             if index == 0 {
                 continue;
             }
-            let base = TASK_PHYS[index - 1];
+            let base = image.physical[index - 1];
             const NOT_GLOBAL: u64 = 1 << 11;
             for (offset, kind) in image.pages.iter().enumerate() {
                 let address = APP_MIN + offset * PAGE;
@@ -243,7 +243,7 @@ pub(super) fn select_task(index: Option<usize>, image: &InitialImage) {
     unsafe { ruzt_hal_aarch64::context::select_ttbr0((&raw const (*table).l1).addr() as u64) };
     assert!(!mapped::<false, true>(UART));
     if let Some(index) = index {
-        let physical = TASK_PHYS[index];
+        let physical = image.physical[index];
         assert_eq!(
             translate::<false, true>(image.entry),
             Some((physical + (image.entry - APP_MIN) / PAGE * PAGE) as u64)
@@ -297,11 +297,18 @@ pub(super) fn boot_entry() -> ! {
         "ruzt-aarch64: FDT RAM {:#x}..{:#x}, GICv3 redistributor at {:#x}, virtual timer INTID {}",
         platform.ram.start, platform.ram.end, platform.gicr.start, platform.virtual_timer_intid,
     );
-    let image = InitialImage::stage(platform.ram).expect("invalid initial AArch64 ELF");
+    let image = InitialImage::stage(&platform).expect("invalid initial AArch64 ELF");
     let _ = writeln!(
         Serial,
         "ruzt-aarch64: staged separate native ELF at {:#x}",
         image.entry
+    );
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: allocated task frames {:#x} and {:#x} outside {} FDT reservations",
+        image.physical[0],
+        image.physical[1],
+        platform.reserved.as_slice().len(),
     );
     enable_identity_map(&platform, &image);
     let sctlr: u64;

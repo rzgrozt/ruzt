@@ -20,6 +20,9 @@ compile_error!("no Ruzt kernel backend for this target");
 #[path = "arch_aarch64/mod.rs"]
 pub mod aarch64;
 
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "none", feature = "arch-aarch64")))]
+mod boot_memory;
+
 #[cfg(target_arch = "x86_64")]
 extern crate alloc;
 #[cfg(test)]

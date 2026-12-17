@@ -4,15 +4,17 @@ The maintained kernel has a **single-CPU AArch64 QEMU virt backend**.
 The firmware entry executable installs the initial assembly state and calls
 the `ruzt-kernel` library's AArch64 entry. This is not a port of the shared
 scheduler, general ELF process loader or capability services. Those remain
-x86-64-only. The fixed test
-platform is `cortex-a57`, one CPU, 128 MiB, GICv3, and nonsecure `virt` with
+x86-64-only. The fixed test platform is `cortex-a57`, one CPU, 128 MiB, GICv3, and nonsecure `virt` with
 virtualization disabled. It loads a static ELF, not a Linux kernel Image or
 a UEFI program. The QEMU ELF layout places the FDT at the start of RAM;
 the bootstrap leaves a 1 MiB window before the executable at
 `0x4010_0000`. It validates the FDT header, table bounds and root-bus structure
-before selecting RAM, PL011, GICv3 and the virtual timer's PPI. It does not
-yet construct an allocator from the FDT or parse nested bus address
-translations. No in-use FDT data are needed after enabling translation.
+before selecting RAM, PL011, GICv3 and the virtual timer's PPI. It retains the
+header reservation map and validates static root `reserved-memory` regions. The early frame allocator excludes those
+ranges, the boot/FDT window and the staged ELF input; a QEMU fixture injects
+a real reserved range and checks both task allocations move past it. It does
+not yet reclaim pages or parse arbitrary nested bus address translations.
+No in-use FDT data are needed after enabling translation.
 
 The assembly entry installs a private aligned stack and exception vectors,
 then enters freestanding Rust. Bootstrap translation maps only the text,
@@ -23,8 +25,7 @@ addresses backed by distinct RAM frames, with independent writable,
 non-executable stacks and unmapped guards. The bootstrap masks IRQs while
 selecting TTBR0 and flushing local translations. Architectural translation
 queries check permissions and physical backing without dereferencing invalid
-addresses. The guest prints
-through PL011 after enabling translation, verifies a designated AArch64
+addresses. The guest prints through PL011 after enabling translation, verifies a designated AArch64
 `BRK` resumes from its handler, and then receives two successive one-shot
 virtual timer IRQs through GICv3. The IRQ vector saves the interrupted integer
 registers, clears the timer source before ending the interrupt, and returns
@@ -48,8 +49,8 @@ two scenarios: the peer exits normally, then the peer takes a breakpoint
 fault. Only this bounded trial unmasks EL0 IRQs and allows reads of the
 virtual counter. EL0 FP/SIMD stays disabled.
 
-This is a two-task preemption proof using static bootstrap pages, not the
-shared allocator or process scheduler. General process creation/reclamation,
+This is a two-task preemption proof using static tables and an early RAM
+carve, not the shared reclaiming allocator or process scheduler. General process creation/reclamation,
 rendezvous IPC, relocations, TLS, and SPI routing are not implemented on
 AArch64. PSCI powers off the guest cleanly.
 
@@ -77,8 +78,8 @@ A host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
 
 1. Separate architecture-neutral capability/IPC code from x86-specific
    layout, interrupt and switching code. With the architecture-selected kernel
-   entry already in place, extend checked FDT discovery to normalize reserved
-   regions and establish allocator-backed mappings.
+   entry and reserved-aware early frame carve in place, replace the
+   boot-only bump allocator with shared reclaimable memory ownership.
 2. Promote the verified single-CPU timer, GICv3 IRQ path, and EL0 exception
    mechanism into reusable HAL components. Generalize context ownership,
    SPI routing and preemptive scheduling without relying on the smoke's

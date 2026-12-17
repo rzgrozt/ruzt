@@ -6,10 +6,33 @@ pub const MAGIC: u32 = 0xd00d_feed;
 const HEADER: usize = 40;
 const LIMIT_DEPTH: usize = 32;
 
+pub(super) use crate::boot_memory::Region;
+
+const MAX_RESERVED: usize = 32;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Region {
-    pub start: u64,
-    pub end: u64,
+pub(super) struct Reservations {
+    entries: [Region; MAX_RESERVED],
+    count: usize,
+}
+impl Reservations {
+    const fn new() -> Self {
+        Self {
+            entries: [Region { start: 0, end: 0 }; MAX_RESERVED],
+            count: 0,
+        }
+    }
+    pub fn push(&mut self, region: Region) -> Result<(), Error> {
+        let slot = self.entries.get_mut(self.count).ok_or(Error::Unsupported)?;
+        if region.start >= region.end {
+            return Err(Error::Bounds);
+        }
+        *slot = region;
+        self.count += 1;
+        Ok(())
+    }
+    pub fn as_slice(&self) -> &[Region] {
+        &self.entries[..self.count]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +42,7 @@ pub struct Platform {
     pub gicd: Region,
     pub gicr: Region,
     pub virtual_timer_intid: u32,
+    pub reserved: Reservations,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -53,6 +77,7 @@ fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
 struct Fdt<'a> {
     structure: &'a [u8],
     strings: &'a [u8],
+    reserved: Reservations,
 }
 
 impl<'a> Fdt<'a> {
@@ -90,6 +115,7 @@ impl<'a> Fdt<'a> {
 
         // Require a complete terminator before another table, not merely
         // somewhere within the header's potentially padded total size.
+        let mut reserved = Reservations::new();
         let mut cursor = reserve_start;
         loop {
             let block = subtable(cursor, 16, total)?;
@@ -102,12 +128,17 @@ impl<'a> Fdt<'a> {
             if address == 0 && size == 0 {
                 break;
             }
-            address.checked_add(size).ok_or(Error::Bounds)?;
+            let end = address.checked_add(size).ok_or(Error::Bounds)?;
+            reserved.push(Region {
+                start: address,
+                end,
+            })?;
             cursor = block.end;
         }
         Ok(Self {
             structure: &bytes[structure],
             strings: &bytes[strings],
+            reserved,
         })
     }
 }
@@ -212,13 +243,50 @@ fn virtual_timer(node: &Node<'_>, parent: Option<u32>) -> Result<(u32, u32), Err
     Ok((controller, 16 + number))
 }
 
+#[derive(Default)]
+struct ReservationBus {
+    addr: Option<u32>,
+    size: Option<u32>,
+    identity: Option<bool>,
+    disabled: Option<bool>,
+}
+impl ReservationBus {
+    fn extend(&self, output: &mut Reservations, node: &Node<'_>) -> Result<(), Error> {
+        if self.disabled == Some(true) {
+            return Ok(());
+        }
+        let (a, s) = (
+            self.addr.ok_or(Error::Missing)?,
+            self.size.ok_or(Error::Missing)?,
+        );
+        if self.identity != Some(true) || !(1..=2).contains(&a) || !(1..=2).contains(&s) {
+            return Err(Error::Unsupported);
+        }
+        let bytes = node.reg.ok_or(Error::Unsupported)?;
+        let width = ((a + s) * 4) as usize;
+        if bytes.is_empty() || !bytes.len().is_multiple_of(width) {
+            return Err(Error::Layout);
+        }
+        for pair in bytes.chunks_exact(width) {
+            output.push(regs::<1>(Some(pair), a, s)?[0])?;
+        }
+        Ok(())
+    }
+}
+
 pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
-    let Fdt { structure, strings } = Fdt::new(bytes)?;
+    let Fdt {
+        structure,
+        strings,
+        mut reserved,
+    } = Fdt::new(bytes)?;
     let (mut addr, mut size, mut interrupt_parent) = (None, None, None);
     let (mut ram, mut uart, mut gic, mut timer) = (None, None, None, None);
     let (mut root, mut closed, mut depth, mut cursor) = (false, false, 0usize, 0usize);
     let mut node = Node::default();
     let mut root_child_seen = false;
+    let mut reserved_bus: Option<ReservationBus> = None;
+    let mut reserved_child = Node::default();
     loop {
         let token = u32_at(structure, cursor)?;
         cursor += 4;
@@ -241,13 +309,34 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
                 if depth == 2 {
                     node = Node::default();
                     root_child_seen = true;
+                    reserved_bus = (name == b"reserved-memory").then(ReservationBus::default);
+                } else if reserved_bus.is_some() {
+                    if depth != 3 {
+                        return Err(Error::Unsupported);
+                    }
+                    reserved_child = Node::default();
                 }
             }
             2 => {
                 if depth == 0 {
                     return Err(Error::Tokens);
                 }
-                if depth == 2 && matches!(node.status, None | Some(b"okay\0") | Some(b"ok\0")) {
+                if depth == 3 && reserved_child.status != Some(b"disabled\0") {
+                    if let Some(bus) = &reserved_bus {
+                        if bus.disabled != Some(true)
+                            && (bus.addr != Some(addr.unwrap_or(2))
+                                || bus.size != Some(size.unwrap_or(1)))
+                        {
+                            return Err(Error::Unsupported);
+                        }
+                        bus.extend(&mut reserved, &reserved_child)?;
+                    }
+                }
+                if depth == 2 && reserved_bus.is_some() {
+                    reserved_bus = None;
+                } else if depth == 2
+                    && matches!(node.status, None | Some(b"okay\0") | Some(b"ok\0"))
+                {
                     let (a, s) = (addr.unwrap_or(2), size.unwrap_or(1));
                     if node.device_type == Some(b"memory\0") {
                         once(&mut ram, regs::<1>(node.reg, a, s)?[0])?;
@@ -289,6 +378,22 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
                         b"interrupt-parent" => once(&mut interrupt_parent, word(value)?)?,
                         _ => {}
                     }
+                } else if depth == 2 && reserved_bus.is_some() {
+                    if let Some(bus) = &mut reserved_bus {
+                        match name {
+                            b"#address-cells" => once(&mut bus.addr, word(value)?)?,
+                            b"#size-cells" => once(&mut bus.size, word(value)?)?,
+                            b"ranges" => once(&mut bus.identity, value.is_empty())?,
+                            b"status" => once(&mut bus.disabled, value == b"disabled\0")?,
+                            _ => {}
+                        }
+                    }
+                } else if depth == 3 && reserved_bus.is_some() {
+                    match name {
+                        b"reg" => once(&mut reserved_child.reg, value)?,
+                        b"status" => once(&mut reserved_child.status, value)?,
+                        _ => {}
+                    }
                 } else if depth == 2 {
                     match name {
                         b"device_type" => once(&mut node.device_type, value)?,
@@ -319,6 +424,7 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
         gicd,
         gicr,
         virtual_timer_intid,
+        reserved,
     })
 }
 
@@ -369,6 +475,25 @@ mod tests {
             b"interrupt-parent\0",
             &words(&[3]),
         );
+        node(&mut structure, b"reserved-memory\0");
+        property(
+            &mut structure,
+            &mut strings,
+            b"#address-cells\0",
+            &words(&[2]),
+        );
+        property(&mut structure, &mut strings, b"#size-cells\0", &words(&[2]));
+        property(&mut structure, &mut strings, b"ranges\0", &[]);
+        node(&mut structure, b"firmware@40210000\0");
+        property(&mut structure, &mut strings, b"no-map\0", &[]);
+        property(
+            &mut structure,
+            &mut strings,
+            b"reg\0",
+            &words(&[0, 0x4021_0000, 0, 0x1000]),
+        );
+        integer(&mut structure, 2);
+        integer(&mut structure, 2);
         node(&mut structure, b"memory@40000000\0");
         property(&mut structure, &mut strings, b"device_type\0", b"memory\0");
         property(
@@ -479,6 +604,13 @@ mod tests {
         assert_eq!(result.gicd.start, 0x0800_0000);
         assert_eq!(result.gicr.start, 0x080a_0000);
         assert_eq!(result.virtual_timer_intid, 27);
+        assert_eq!(
+            result.reserved.as_slice(),
+            &[Region {
+                start: 0x4021_0000,
+                end: 0x4021_1000
+            }]
+        );
         assert_eq!(discover(&fixture(4)), Err(Error::Unsupported));
     }
 

@@ -1,5 +1,5 @@
 //! Static AArch64 ELF boot-image validation and early physical staging.
-//! No relocations, interpreter, TLS, allocator or general ELF process loader.
+//! No relocations, interpreter, TLS, or general ELF process loader.
 use core::ops::Range;
 use ruzt_abi::ErrorCode;
 pub(super) use ruzt_elf::ImagePage as Page;
@@ -20,20 +20,16 @@ pub(super) const APP_MAX: usize = 0x401f_0000;
 pub(super) const STACK: Range<usize> = 0x401f_1000..0x401f_2000;
 const PAGES: usize = (APP_MAX - APP_MIN) / PAGE;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-pub(super) const TASK_PHYS: [usize; 2] = [0x4020_0000, 0x4022_0000];
-#[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub(super) const STACK_PHYS_OFFSET: usize = APP_MAX - APP_MIN;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-const _: () = assert!(
-    TASK_PHYS[0] >= STACK.end
-        && TASK_PHYS[0] + STACK_PHYS_OFFSET + PAGE <= TASK_PHYS[1]
-        && TASK_PHYS[1] + STACK_PHYS_OFFSET + PAGE <= STAGED_AT
-);
+const BOOT_WINDOW: u64 = 0x20_0000;
 
 pub(super) struct InitialImage {
     pub entry: usize,
     pub executable: Range<usize>,
     pub pages: [Page; PAGES],
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub physical: [usize; 2],
 }
 
 fn image_header(buf: &[u8]) -> Result<&[u8], ErrorCode> {
@@ -53,23 +49,50 @@ impl InitialImage {
             entry: plan.entry as usize,
             executable: plan.executable.start as usize..plan.executable.end as usize,
             pages: plan.pages,
+            #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+            physical: [0; 2],
         })
     }
 
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-    pub(super) fn stage(ram: super::fdt::Region) -> Result<Self, ErrorCode> {
-        if ram.start > APP_MIN as u64 || ram.end < (STAGED_AT + STAGED_BYTES) as u64 {
+    pub(super) fn stage(platform: &super::fdt::Platform) -> Result<Self, ErrorCode> {
+        use crate::boot_memory::{EarlyPages, Region};
+        let ram = platform.ram;
+        if ram.start > APP_MIN as u64
+            || ram.end < (STAGED_AT + STAGED_BYTES) as u64
+            || ram.end > 1 << 32
+        {
             return Err(ErrorCode::NoMemory);
         }
+        let mut reserved = platform.reserved;
+        for region in [
+            Region {
+                start: ram.start,
+                end: ram.start + BOOT_WINDOW,
+            },
+            Region {
+                start: STAGED_AT as u64,
+                end: (STAGED_AT + STAGED_BYTES) as u64,
+            },
+        ] {
+            reserved.push(region).map_err(|_| ErrorCode::NoMemory)?;
+        }
+        let mut allocator = EarlyPages::new(ram, reserved.as_slice()).ok_or(ErrorCode::NoMemory)?;
         // SAFETY: The FDT bounds the RAM range. The QEMU harness places the
         // read-only handoff in this physical window. It is disjoint from the
         // kernel artifact, FDT, user copy destinations and stack.
         let bytes = unsafe { core::slice::from_raw_parts(STAGED_AT as *const u8, STAGED_BYTES) };
         let elf = Elf64::parse(image_header(bytes)?, Machine::AArch64, 2)?;
-        let result = Self::inspect(&elf)?;
+        let mut result = Self::inspect(&elf)?;
+        for physical_base in &mut result.physical {
+            let region = allocator
+                .allocate((PAGES + 1) as u64, PAGE as u64)
+                .ok_or(ErrorCode::NoMemory)?;
+            *physical_base = usize::try_from(region.start).map_err(|_| ErrorCode::NoMemory)?;
+        }
         // This pass starts only after validating all page ownership and image
         // metadata. The single CPU owns the staged bytes and all target pages.
-        for physical_base in TASK_PHYS {
+        for physical_base in result.physical {
             for segment in elf.load_segments(PAGE as u64, APP_MAX as u64) {
                 let segment = segment?;
                 // SAFETY: The physical windows are in FDT RAM, disjoint from
