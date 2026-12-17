@@ -78,7 +78,7 @@ When a service exits or takes a user-mode fault, the kernel closes endpoints des
 
 The block supervisor replaces a failed service and retries a read once. Interrupted writes return an error so the filesystem can recover its transaction. QEMU exercises flushed data across two writable guests, read-only media, queue wrap, driver exit with a write in flight, full memory reclamation and rejection of obsolete endpoints. RuztFS remains in development.
 
-`ruzt-fs` provides the native filesystem operation core and a volatile memory backend. A folder handle scopes lookup and enumeration. File handles preserve identity through rename, and access can be reduced to read-only or write-only. An edit starts against an expected file version and publishes its changes atomically on commit. Conflicting edits return an error. Configurable limits bound objects, edits, file sizes and retained buffer capacities, with fallible allocation. The persistent RuztFS format, snapshots and encryption remain ahead.
+`ruzt-fs` provides the native filesystem operation core and a volatile memory backend. A folder handle scopes lookup and enumeration. File handles preserve identity through rename, and access can be reduced to read-only or write-only. An edit starts against an expected file version and publishes its changes atomically on commit. Conflicting edits return an error. Configurable limits bound objects, edits, file sizes and retained buffer capacities, with fallible allocation. A separate [opt-in RuztFS v0 development volume](docs/ruztfs-v0.md) persists these operations using copy-on-write checkpoints and bounded library snapshots. This format is unencrypted; the default boot remains volatile.
 
 `filesrv` runs this backend in its own address space. Clients use a granted endpoint for each folder, file or pending edit. The kernel authenticates its badge and copies up to 4 KiB through a client frame. Unanswered replies expire after 100 ms. Pending edits expire after 30 seconds of inactivity. If an RPC times out, check the current version or folder contents before retrying a change. **Restarting this service discards all documents.**
 
@@ -94,7 +94,7 @@ The block supervisor replaces a failed service and retries a read once. Interrup
 | [`servers/rootsrv`](servers/rootsrv) | First user-space server |
 | [`servers/consoled`](servers/consoled) | User-space COM1 console service |
 | [`servers/pcid`](servers/pcid) | Read-only PCI bus-zero discovery service |
-| [`servers/filesrv`](servers/filesrv) | Isolated volatile native filesystem service |
+| [`servers/filesrv`](servers/filesrv) | Isolated native filesystem service (volatile by default) |
 | [`servers/fsprobe`](servers/fsprobe) | Unprivileged filesystem acceptance client used in QEMU |
 | [`crates/ruzt-fs-client`](crates/ruzt-fs-client) | Native client transport and grant handling |
 | [`crates/ruzt-fs-protocol`](crates/ruzt-fs-protocol) | Checked native filesystem request and reply encoding |
@@ -150,7 +150,7 @@ truncate -s 64M "$ruzt_data"
 cargo run --locked -p boot-x86_64 -- --data-disk "$ruzt_data"
 ```
 
-Keep that image path to reuse the disk on later boots. The option can also accompany `--uefi`.
+Keep that image path to reuse the disk on later boots. The option can also accompany `--uefi`. To mount a native volume rather than just attach the block device, see [RuztFS v0 setup and recovery](docs/ruztfs-v0.md).
 
 For UEFI with address randomization, build the UEFI kernel and pass the OVMF code and variables template. Set the paths for your distribution.
 
