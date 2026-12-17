@@ -52,3 +52,7 @@ opt-level = 2
 # Keep the full Argon2id profile usable in debug freestanding builds as well.
 [profile.dev.package.argon2]
 opt-level = 2
+
+# Measure the complete boot archive at realistic speed under debug-mode TCG.
+[profile.dev.package.sha2]
+opt-level = 2

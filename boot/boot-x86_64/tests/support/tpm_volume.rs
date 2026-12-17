@@ -91,7 +91,7 @@ impl Fixture {
             "host PCR replay must match the actual enrollment measurement"
         );
     }
-    fn enroll(&self, initrd: &str, pcr: &str, root: &[u8; 48]) {
+    fn enroll(&self, initrd: &str, pcr: &str, root: &[u8; 48], unseal: Option<&[u8]>) {
         let _tpm = self.start(true);
         self.select_pcr(initrd, pcr);
         fs::write(self.directory.join("first-root"), root).unwrap();
@@ -143,6 +143,82 @@ impl Fixture {
             ],
         );
         self.tool("tpm2_flushcontext", &["tree.session"]);
+        if let Some(secret) = unseal {
+            assert_eq!(secret.len(), 32);
+            let source = self.directory.join("ephemeral-unseal.bin");
+            fs::write(&source, secret).unwrap();
+            self.tool(
+                "tpm2_createprimary",
+                &[
+                    "-C",
+                    "o",
+                    "-P",
+                    "file:owner.auth",
+                    "-G",
+                    "rsa",
+                    "-c",
+                    "primary.ctx",
+                ],
+            );
+            self.tool(
+                "tpm2_create",
+                &[
+                    "-C",
+                    "primary.ctx",
+                    "-L",
+                    "tree.policy",
+                    "-a",
+                    "fixedtpm|fixedparent",
+                    "-i",
+                    "ephemeral-unseal.bin",
+                    "-u",
+                    "unseal.pub",
+                    "-r",
+                    "unseal.priv",
+                ],
+            );
+            fs::remove_file(source).unwrap();
+            self.tool("tpm2_flushcontext", &["-t"]);
+            self.tool(
+                "tpm2_createprimary",
+                &[
+                    "-C",
+                    "o",
+                    "-P",
+                    "file:owner.auth",
+                    "-G",
+                    "rsa",
+                    "-c",
+                    "primary.ctx",
+                ],
+            );
+            self.tool(
+                "tpm2_load",
+                &[
+                    "-C",
+                    "primary.ctx",
+                    "-u",
+                    "unseal.pub",
+                    "-r",
+                    "unseal.priv",
+                    "-c",
+                    "unseal.ctx",
+                ],
+            );
+            self.tool(
+                "tpm2_evictcontrol",
+                &[
+                    "-C",
+                    "o",
+                    "-P",
+                    "file:owner.auth",
+                    "-c",
+                    "unseal.ctx",
+                    "0x81000020",
+                ],
+            );
+            self.tool("tpm2_flushcontext", &["-t"]);
+        }
     }
     fn commitment(&self, initrd: &str, pcr: &str) -> Vec<u8> {
         let _tpm = self.start(true);
@@ -185,22 +261,45 @@ fn measurements(serial: &str) -> (String, String) {
 #[test]
 #[ignore = "requires swtpm and tpm2-tools (private simulator only)"]
 fn test_real_tpm_anchor_rejects_a_complete_stale_encrypted_disk() {
+    run(false);
+}
+
+#[test]
+#[ignore = "requires swtpm and tpm2-tools (private simulator only)"]
+fn test_real_tpm_unseal_opens_native_files_and_refuses_disk_rollback() {
+    run(true);
+}
+
+fn run(unseal: bool) {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(temp.path());
     let image = temp.path().join("disposable-tpm-sealed.img");
     let unlock = sealed::provision(&image);
-    let (initial, custody) = sealed::tpm_enrollment_inputs(&image, &unlock);
-    fs::write(
-        temp.path().join("fixture-custody.hex"),
-        sealed::hex(custody.as_ref()),
-    )
-    .unwrap();
-    // Never select the storage disk as the BIOS boot disk.
-    let boot = build_image(
-        temp.path(),
-        "qemu-rootsrv-test,qemu-tpm-test",
-        Services::TpmSealedVolumeConsole,
-    );
+    let initial = sealed::take_fixture_anchor(&image);
+    let boot = if unseal {
+        fs::write(
+            temp.path().join("fixture-header.hex"),
+            sealed::hex(&sealed::fixture_header(&image)),
+        )
+        .unwrap();
+        build_image(
+            temp.path(),
+            "qemu-rootsrv-test,qemu-tpm-test,unlock-memory",
+            Services::TpmUnsealVolumeConsole,
+        )
+    } else {
+        let custody = sealed::fixture_custody(&image, &unlock);
+        fs::write(
+            temp.path().join("fixture-custody.hex"),
+            sealed::hex(custody.as_ref()),
+        )
+        .unwrap();
+        build_image(
+            temp.path(),
+            "qemu-rootsrv-test,qemu-tpm-test",
+            Services::TpmSealedVolumeConsole,
+        )
+    };
     let before = fs::read(&image).unwrap();
     let drive = format!(
         "if=none,id=native,format=raw,cache=writeback,file={}",
@@ -239,7 +338,7 @@ fn test_real_tpm_anchor_rejects_a_complete_stale_encrypted_disk() {
         );
         measurements(&serial)
     };
-    fixture.enroll(&initrd, &pcr, &initial);
+    fixture.enroll(&initrd, &pcr, &initial, unseal.then_some(&unlock[80..112]));
     {
         let _tpm = fixture.start(false);
         let log = temp.path().join("tpm-cut.log");
@@ -252,6 +351,17 @@ fn test_real_tpm_anchor_rejects_a_complete_stale_encrypted_disk() {
             Instant::now() + BOOT_TIMEOUT,
         );
         assert_eq!(measurements(&serial), (initrd.clone(), pcr.clone()));
+        if unseal {
+            assert_markers(
+                &serial,
+                &[
+                    "unlockd process created, entering user mode...",
+                    "user process unlockd terminated: exit status 0",
+                    "trustd process created, entering user mode...",
+                    "filesrv: sealed native volume verified through an authorized broker",
+                ],
+            );
+        }
         assert_markers(&serial,&[
             "filesrv: sealed native volume verified through an authorized broker",
             "rootsrv: TPM-backed anchor authorized a fresh filesrv root",
@@ -264,6 +374,12 @@ fn test_real_tpm_anchor_rejects_a_complete_stale_encrypted_disk() {
     }
     let latest = fixture.commitment(&initrd, &pcr);
     assert_ne!(latest.as_slice(), &initial[..]);
+    let live = ruzt_volume::sealed::Commitment::from_trusted_bytes(&latest).unwrap();
+    assert_eq!(
+        live.sequence().get(),
+        7,
+        "unacknowledged checkpoint must not advance TPM root"
+    );
     sealed::verify_tpm_selected(&image, &unlock, &latest);
     {
         let _tpm = fixture.start(false);

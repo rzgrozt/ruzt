@@ -95,12 +95,16 @@ fn open_master(image: &Path, material: &[u8; 112]) -> MasterKey {
         .unwrap()
 }
 
-pub fn tpm_enrollment_inputs(
-    image: &Path,
-    material: &[u8; 112],
-) -> ([u8; 48], zeroize::Zeroizing<[u8; 80]>) {
-    let master = open_master(image, material);
-    let capsule = master.with_authorized_handoff(|bytes| zeroize::Zeroizing::new(*bytes));
+pub fn fixture_custody(image: &Path, material: &[u8; 112]) -> zeroize::Zeroizing<[u8; 80]> {
+    open_master(image, material).with_authorized_handoff(|bytes| zeroize::Zeroizing::new(*bytes))
+}
+pub fn fixture_header(image: &Path) -> [u8; HEADER_BYTES] {
+    let mut backing = Image(File::open(image).unwrap());
+    let mut block = [0; BLOCK_BYTES];
+    backing.read(PHYSICAL_BLOCKS - 2, &mut block).unwrap();
+    block[..HEADER_BYTES].try_into().unwrap()
+}
+pub fn take_fixture_anchor(image: &Path) -> [u8; 48] {
     let mut backing = Image(
         OpenOptions::new()
             .read(true)
@@ -115,7 +119,7 @@ pub fn tpm_enrollment_inputs(
         .write(PHYSICAL_BLOCKS - 1, &[0; BLOCK_BYTES])
         .unwrap();
     backing.flush().unwrap();
-    (root, capsule)
+    root
 }
 
 struct HostWitness(ruzt_volume::sealed::Commitment);

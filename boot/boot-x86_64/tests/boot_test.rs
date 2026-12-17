@@ -479,6 +479,7 @@ enum Services {
     SealedVolumeConsole,
     SealedNormalVolumeConsole,
     TpmSealedVolumeConsole,
+    TpmUnsealVolumeConsole,
     MountedVolume,
 }
 
@@ -1122,8 +1123,11 @@ fn build_firmware_image(
         if matches!(services, Services::FilesystemConsole) {
             programs.push("fsprobe");
         }
-        if matches!(services, Services::TpmSealedVolumeConsole) {
+        if matches!(services, Services::TpmSealedVolumeConsole | Services::TpmUnsealVolumeConsole) {
             programs.push("trustd");
+        }
+        if matches!(services, Services::TpmUnsealVolumeConsole) {
+            programs.push("unlockd");
         }
         let mut build = Command::new(env!("CARGO"));
         build.args(["build", "--locked", "--target", "x86_64-unknown-none", "--target-dir"])
@@ -1159,6 +1163,9 @@ fn build_firmware_image(
                 "--features",
                 "rootsrv/qemu-remount-test,filesrv/qemu-remount-test",
             ]),
+            Services::TpmUnsealVolumeConsole => build
+                .env("RUZT_QEMU_TPM_UNLOCK_HEADER", std::fs::read_to_string(temp.join("fixture-header.hex")).expect("public envelope, no key bytes"))
+                .args(["-p","trustd","-p","unlockd","--features", "rootsrv/qemu-sealed-tpm-unlock-test,filesrv/qemu-sealed-brokered-test,trustd/fixture-pcr9,unlockd/fixture-pcr9"]),
             Services::TpmSealedVolumeConsole => build
                 .env("RUZT_QEMU_TPM_CUSTODY", std::fs::read_to_string(temp.join("fixture-custody.hex")).expect("ephemeral custody only"))
                 .args(["-p","trustd","--features", "rootsrv/qemu-sealed-brokered-test,filesrv/qemu-sealed-brokered-test,trustd/fixture-pcr9"]),
@@ -1710,4 +1717,21 @@ fn test_sealed_native_normal_unlock_uses_private_budget_without_recovery_fallbac
         ]);
     }
     sealed::verify(&image, &materials);
+    let before = std::fs::read(&image).unwrap();
+    let mut wrong = materials;
+    wrong[80] ^= 0xa5; // change the normal factor; the embedded recovery key stays correct
+    std::fs::write(temp.path().join("sealed-fixture-key.hex"),sealed::hex(&wrong)).unwrap();
+    let boot=build_image(temp.path(),"qemu-rootsrv-test,unlock-memory",Services::SealedNormalVolumeConsole);
+    {
+        let log=temp.path().join("normal-unlock-rejected.log");
+        let mut guest=start_guest_with_devices(&boot,&log,&devices);
+        let marker="rootsrv: sealed fixture refused startup; no root granted";
+        let text=wait_for_serial(&mut guest.child,&log,marker,Instant::now()+BOOT_TIMEOUT);
+        assert_markers(&text,&[
+            "filesrv: sealed volume authentication/provisioning failed; no fallback", marker,
+        ]);
+        assert!(!text.contains("encrypted native volume mounted"));
+        assert!(!text.contains("volatile native filesystem ready"));
+    }
+    assert_eq!(std::fs::read(image).unwrap(),before);
 }

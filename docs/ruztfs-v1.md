@@ -73,3 +73,36 @@ An authenticated envelope with a modified byte must refuse mount and keep
 all media unchanged, while keyboard input still works. These checks are
 not physical power failure, real TPM provisioning, or evidence of complete
 trusted boot.
+
+
+## Measured TPM authority path
+
+The opt-in `brokered-volume` filesrv variant does not open the simulation's
+on-image anchor. It receives a dedicated session to `trustd` and a separate
+one-shot master-key custody frame from an authorized launcher. It copies the
+opaque key, wipes the frame and disposes of the grant. It cannot access the
+TPM locality, the operator passphrase, TPM secret, recovery key or ordinary
+disk-based anchor. Ready is separate from native file RPC and only follows
+full authentication of the broker-selected live tree. The broker receives
+the platform locality separately, checks a PCR-authorized, write-all NV
+index scoped to the volume, and owns one request/reply channel for that
+writer. Filesrv does not release a successful edit reply until it receives
+and rechecks the exact externally committed anchor. After an ambiguous reply
+it exits with the session poisoned; the bootstrap will not reuse those channels.
+
+An optional Linux QEMU fixture uses an isolated swtpm instance and tpm2-tools.
+It records actual BIOS SHA-256 PCR9 for the fixture initrd, reproduces that
+measurement while provisioning a separate TPM NV index, and boots from that
+same image. NV lives outside the data image. The fixture checks a two-file
+transaction sequence and snapshot, an abrupt stop between durable checkpoint
+and NV publication, an ordinary reboot, and refusal of an old complete disk
+after the TPM retained the later commitment. Neither a fixture recovery key
+nor its PCR9-only policy is a production credential. Measurements alone do not
+prove who authenticated the loader. Production requires a trusted measured
+boot chain and operator unlock, not an embedded master in the boot archive.
+The test does not emulate physical loss of TPM power during an NV write.
+
+```sh
+cargo test --locked -p boot-x86_64 --test boot_test tpm_volume::test_real_tpm_anchor_rejects_a_complete_stale_encrypted_disk -- --ignored --exact
+cargo test --locked -p boot-x86_64 --test boot_test test_sealed_native_normal_unlock_uses_private_budget_without_recovery_fallback -- --exact
+```

@@ -18,6 +18,7 @@ qemu-volume-test = ["dev-volume"]
 qemu-sealed-volume-test = ["qemu-volume-test"]
 qemu-sealed-normal-test = ["qemu-sealed-volume-test"]
 qemu-sealed-brokered-test = ["qemu-sealed-volume-test", "brokered-volume", "dep:zeroize"]
+qemu-sealed-tpm-unlock-test = ["qemu-sealed-brokered-test"]
 qemu-input-test = []
 qemu-remount-test = ["qemu-volume-test"]
 
