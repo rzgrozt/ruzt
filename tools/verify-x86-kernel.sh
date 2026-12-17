@@ -103,6 +103,9 @@ if (( signed_tpm )); then
   cargo test --locked -p boot-x86_64 --test boot_test -- \
     test_strict_signed_enrollment_controls_native_storage_mount \
     --ignored --nocapture --test-threads=1
+  cargo test --locked -p boot-x86_64 --test boot_test -- \
+    test_strict_signed_mount_reenters_after_durable_tpm_ack_loss \
+    --ignored --nocapture --test-threads=1
 else
   printf '\nSigned UEFI storage was not tested; use --signed-tpm with the documented fixture tools.\n'
 fi
