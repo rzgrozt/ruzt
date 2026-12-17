@@ -4,6 +4,8 @@
 
 use ruzt_abi::{ErrorCode, SyscallNumber, RANDOM_MAX_BYTES};
 use ruzt_runtime::syscall::{exit, random_bytes, syscall};
+#[cfg(feature = "qemu-trust-broker")]
+mod broker_probe;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -11,6 +13,8 @@ pub extern "C" fn _start() -> ! {
 }
 
 fn main() -> ! {
+    #[cfg(feature = "qemu-trust-broker")]
+    broker_probe::verify();
     let mut output = [0x5a; RANDOM_MAX_BYTES + 1];
     // Syscall itself (not just the safe runtime wrapper) rejects a too-large request.
     // SAFETY: The oversized slice is allocated, but forbidden by the syscall's ABI.

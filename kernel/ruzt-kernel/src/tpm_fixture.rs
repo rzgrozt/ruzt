@@ -238,6 +238,16 @@ pub(crate) fn verify(boot: &BootInfo) {
         if pcr_read(&locality)? != expected {
             return Err(Error::Protocol);
         }
+        crate::serial_print!("TPM fixture initrd SHA-256: ");
+        for byte in measurement {
+            crate::serial_print!("{byte:02x}");
+        }
+        crate::serial_println!();
+        crate::serial_print!("TPM fixture PCR9 SHA-256: ");
+        for byte in expected {
+            crate::serial_print!("{byte:02x}");
+        }
+        crate::serial_println!();
         Ok::<_, Error>(())
     };
     run().expect("real Q35 TPM2 fixture");

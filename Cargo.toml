@@ -25,6 +25,7 @@ members = [
     "servers/aarch64-probe",
     "servers/consoled",
     "servers/entropyprobe",
+    "servers/trustd",
     "servers/pcid",
     "servers/filesrv",
     "servers/fsprobe",

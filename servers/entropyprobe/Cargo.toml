@@ -4,9 +4,13 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+qemu-trust-broker = ["dep:ruzt-ipc"]
+
 [dependencies]
 ruzt-abi = { path = "../../crates/ruzt-abi" }
 ruzt-runtime = { path = "../../crates/ruzt-runtime" }
+ruzt-ipc = { path = "../../crates/ruzt-ipc", optional = true }
 
 [[bin]]
 name = "entropyprobe"

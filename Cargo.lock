@@ -407,6 +407,7 @@ name = "entropyprobe"
 version = "0.1.0"
 dependencies = [
  "ruzt-abi",
+ "ruzt-ipc",
  "ruzt-runtime",
 ]
 
@@ -1207,6 +1208,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "trustd"
+version = "0.1.0"
+dependencies = [
+ "ruzt-abi",
+ "ruzt-driver-sdk",
+ "ruzt-ipc",
+ "ruzt-runtime",
+ "zeroize",
 ]
 
 [[package]]

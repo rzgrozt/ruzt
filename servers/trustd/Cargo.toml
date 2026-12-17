@@ -1,0 +1,20 @@
+[package]
+name = "trustd"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+fixture-pcr9 = []
+
+[dependencies]
+ruzt-abi = { path = "../../crates/ruzt-abi" }
+ruzt-driver-sdk = { path = "../../crates/ruzt-driver-sdk" }
+ruzt-ipc = { path = "../../crates/ruzt-ipc" }
+ruzt-runtime = { path = "../../crates/ruzt-runtime" }
+zeroize = { version = "1.9", default-features = false }
+
+[[bin]]
+name = "trustd"
+test = false
+bench = false

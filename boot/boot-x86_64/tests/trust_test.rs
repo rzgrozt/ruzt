@@ -18,7 +18,7 @@ impl Drop for Guest {
     }
 }
 
-fn build(scratch: &Path, features: &str) -> PathBuf {
+fn build(scratch: &Path, features: &str, broker: bool) -> PathBuf {
     let build_root = std::env::var_os("RUZT_TRUST_BUILD_CACHE")
         .map(PathBuf::from)
         .unwrap_or_else(|| scratch.join("target"));
@@ -48,6 +48,14 @@ fn build(scratch: &Path, features: &str) -> PathBuf {
             .arg(&build_root)
             .args(packages)
             .current_dir(workspace.join(directory));
+        if broker && directory == "servers" {
+            cargo.args([
+                "-p",
+                "trustd",
+                "--features",
+                "entropyprobe/qemu-trust-broker,trustd/fixture-pcr9",
+            ]);
+        }
         if !features.is_empty() {
             cargo.args(["--features", features]);
         }
@@ -63,6 +71,9 @@ fn build(scratch: &Path, features: &str) -> PathBuf {
         ("ruzt-kernel", "ruzt-kernel"),
     ] {
         fs::copy(input.join(built), stage.join(name)).expect("stage private fixture program");
+    }
+    if broker {
+        fs::copy(input.join("trustd"), stage.join("trustd")).expect("stage measured broker");
     }
     stage
 }
@@ -91,7 +102,11 @@ fn image(scratch: &Path, stage: &Path, uefi: bool) -> PathBuf {
         "trust-bios.img"
     });
     let kernel = stage.join("ruzt-kernel");
-    let archive = &["rootsrv", "consoled"];
+    let archive = if stage.join("trustd").is_file() {
+        &["rootsrv", "consoled", "trustd"][..]
+    } else {
+        &["rootsrv", "consoled"][..]
+    };
     if uefi {
         boot_x86_64::create_uefi_image(&disk, &kernel, archive)
     } else {
@@ -149,7 +164,7 @@ fn q35_entropy_source_and_disabled_cpuid_fail_closed() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = tempfile::tempdir().expect("create entropy fixture directory");
-    let stage = build(scratch.path(), "");
+    let stage = build(scratch.path(), "", false);
     for uefi in [false, true] {
         let disk = image(scratch.path(), &stage, uefi);
         for (cpu, mark) in [
@@ -175,7 +190,7 @@ fn q35_swtpm_firmware_and_guest_extend_actual_pcr() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = tempfile::tempdir().expect("create swtpm fixture directory");
-    let stage = build(scratch.path(), "qemu-tpm-test");
+    let stage = build(scratch.path(), "qemu-tpm-test", false);
     let marker = "TPM fixture: GetRandom and measured initrd PCR9 verified";
     for uefi in [false, true] {
         let disk = image(scratch.path(), &stage, uefi);
@@ -225,4 +240,210 @@ fn q35_swtpm_firmware_and_guest_extend_actual_pcr() {
             "UEFI={uefi} missing TPM marker:\n{serial}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires real swtpm and tpm2-tools to provision a private emulated TPM"]
+fn q35_measured_broker_publishes_real_nv_and_rejects_a_changed_initrd() {
+    use std::io::Write;
+    let _serial = SERIAL_RUN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = tempfile::tempdir().unwrap();
+    let stage = build(scratch.path(), "qemu-tpm-test", true);
+    let original = image(scratch.path(), &stage, false);
+    let state = scratch.path().join("state");
+    fs::create_dir(&state).unwrap();
+    let socket = scratch.path().join("tpm");
+    let control = scratch.path().join("tpm.ctrl");
+    let start_emulator = |provision: bool| {
+        let mut command = Command::new("swtpm");
+        command.args([
+            "socket",
+            "--tpm2",
+            "--tpmstate",
+            &format!("dir={},mode=0600", state.display()),
+            "--ctrl",
+            &format!("type=unixio,path={},mode=0600", control.display()),
+        ]);
+        if provision {
+            command.args([
+                "--server",
+                &format!("type=unixio,path={},mode=0600", socket.display()),
+                "--flags",
+                "not-need-init,startup-clear",
+            ]);
+        }
+        let mut emulator = Guest(
+            command
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .expect("start isolated swtpm"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !control.exists() || (provision && !socket.exists()) {
+            assert!(Instant::now() < deadline && emulator.0.try_wait().unwrap().is_none());
+            thread::sleep(Duration::from_millis(10));
+        }
+        emulator
+    };
+    let stop_emulator = |mut emulator: Guest| {
+        let id = emulator.0.id();
+        let termination = Command::new("kill")
+            .args(["-TERM", &id.to_string()])
+            .status()
+            .unwrap();
+        assert!(termination.success());
+        let _ = emulator.0.wait().unwrap();
+        assert!(!socket.exists() && !control.exists());
+    };
+    let emulator = start_emulator(false);
+    let chardev = format!("socket,id=tpm,path={}", control.display());
+    let tweaks = [
+        "-chardev",
+        &chardev,
+        "-tpmdev",
+        "emulator,id=tpm0,chardev=tpm",
+        "-device",
+        "tpm-tis,tpmdev=tpm0",
+    ];
+    // Enrollment is against the first *observed* running guest PCR, not an expected fake value.
+    let enrollment = "TPM fixture: GetRandom and measured initrd PCR9 verified";
+    let serial = run(&original, "max", false, &tweaks, enrollment);
+    assert!(
+        serial.contains(enrollment),
+        "failed measurement enrollment:\n{serial}"
+    );
+    let guest_pcr = serial
+        .lines()
+        .find_map(|line| line.strip_prefix("TPM fixture PCR9 SHA-256: "))
+        .expect("public PCR value");
+    assert_eq!(guest_pcr.len(), 64);
+    let initrd = serial
+        .lines()
+        .find_map(|line| line.strip_prefix("TPM fixture initrd SHA-256: "))
+        .expect("public initrd measurement");
+    assert_eq!(initrd.len(), 64);
+    stop_emulator(emulator);
+    let provisioning = start_emulator(true);
+    let tpm = |tool: &str, args: &[&str]| {
+        let result = Command::new(tool)
+            .env("TPM2TOOLS_TCTI", format!("swtpm:path={}", socket.display()))
+            .current_dir(scratch.path())
+            .args(args)
+            .output()
+            .expect("run provisioning tool against private swtpm");
+        assert!(
+            result.status.success(),
+            "{tool} {args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    tpm("tpm2_pcrextend", &[&format!("9:sha256={initrd}")]);
+    tpm("tpm2_pcrread", &["sha256:9", "-o", "observed.pcr"]);
+    let observed = fs::read(scratch.path().join("observed.pcr")).unwrap();
+    let observed = observed
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    assert_eq!(
+        guest_pcr, observed,
+        "enrollment must refer to the exact QEMU measurement"
+    );
+    tpm(
+        "tpm2_createpolicy",
+        &[
+            "--policy-pcr",
+            "-l",
+            "sha256:9",
+            "-f",
+            "observed.pcr",
+            "-L",
+            "approved.policy",
+        ],
+    );
+    tpm(
+        "tpm2_nvdefine",
+        &[
+            "0x01500020",
+            "-C",
+            "o",
+            "-s",
+            "48",
+            "-a",
+            "policyread|policywrite|writeall",
+            "-L",
+            "approved.policy",
+        ],
+    );
+    tpm(
+        "tpm2_startauthsession",
+        &["--policy-session", "-S", "provision.session"],
+    );
+    tpm(
+        "tpm2_policypcr",
+        &["-S", "provision.session", "-l", "sha256:9"],
+    );
+    fs::write(scratch.path().join("initial"), [0u8; 48]).unwrap();
+    tpm(
+        "tpm2_nvwrite",
+        &[
+            "0x01500020",
+            "-C",
+            "0x01500020",
+            "-P",
+            "session:provision.session",
+            "-i",
+            "initial",
+        ],
+    );
+    tpm("tpm2_flushcontext", &["provision.session"]);
+    stop_emulator(provisioning);
+
+    for marker in [
+        "trustprobe: TPM NV commit and stale CAS rejection verified",
+        "trustprobe: TPM NV committed root recovered after reboot",
+    ] {
+        let emulator = start_emulator(false);
+        let serial = run(&original, "max", false, &tweaks, marker);
+        stop_emulator(emulator);
+        assert!(
+            serial.contains(marker),
+            "broker failed {marker:?}:\n{serial}"
+        );
+    }
+    // Alter only the measured bytes in the disposable second image, without making
+    // the trusted service's ELF layout or behavior invalid.
+    fs::OpenOptions::new()
+        .append(true)
+        .open(stage.join("consoled"))
+        .unwrap()
+        .write_all(b"x")
+        .unwrap();
+    let changed = scratch.path().join("tampered.img");
+    boot_x86_64::create_image(
+        &changed,
+        &stage.join("ruzt-kernel"),
+        &["rootsrv", "consoled", "trustd"],
+    )
+    .unwrap();
+    let emulator = start_emulator(false);
+    let serial = run(
+        &changed,
+        "max",
+        false,
+        &tweaks,
+        "trustprobe: changed boot rejected",
+    );
+    stop_emulator(emulator);
+    // 0x99d: TPM_RC_POLICY_FAIL in the first session, NOT arbitrary I/O failure.
+    assert!(
+        serial.contains("trusted NV initial read: Tpm(2461)"),
+        "wrong initial refusal:\n{serial}"
+    );
+    assert!(
+        !serial.contains("trustprobe: TPM NV committed root recovered"),
+        "{serial}"
+    );
 }

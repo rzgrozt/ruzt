@@ -253,3 +253,22 @@ mod tests {
         }
     }
 }
+
+/// Broker has validated its provisioned index and completed the initial authenticated read.
+pub const BROKER_READY: u64 = 9;
+/// Private broker receive endpoint.
+pub const BROKER_REQUEST_SLOT: u64 = 0;
+/// Private broker reply endpoint.
+pub const BROKER_REPLY_SLOT: u64 = 1;
+/// Read authority for a frame dedicated to this broker session.
+pub const BROKER_PUBLISH_SLOT: u64 = 2;
+/// Uncached TPM locality lease, never granted to filesrv.
+pub const BROKER_TPM_SLOT: u64 = 3;
+/// Read authority for the statically chosen broker configuration frame.
+pub const BROKER_CONFIG_SLOT: u64 = 4;
+/// Configuration prefix: index LE u32, SHA-256 PCR bitmask[3], enrolled volume ID[16].
+pub const BROKER_CONFIG_BYTES: usize = 23;
+
+/// Before granting the broker request endpoint to clients, the boot supervisor
+/// sends one cap-only label-0 message delivering the immutable configuration frame.
+pub const BROKER_BIND_CONFIG: u64 = 0;
