@@ -98,7 +98,11 @@ fn run_guest(qemu: &OsStr, target_dir: &Path, target: &str, package: &Path, cpus
         "ruzt-aarch64: entered EL1 on QEMU virt",
         "ruzt-aarch64: FDT RAM 0x40000000..0x48000000, GICv3 redistributor at 0x80a0000, virtual timer INTID 27",
         "ruzt-aarch64: staged separate native ELF at 0x401e0000",
-        "ruzt-aarch64: allocated task frames 0x40220000 and 0x40231000 outside 1 FDT reservations",
+        if cpus == "2" {
+            "ruzt-aarch64: allocated task frames 0x40500000 and 0x40511000 outside 3 FDT reservations"
+        } else {
+            "ruzt-aarch64: allocated task frames 0x40220000 and 0x40231000 outside 2 FDT reservations"
+        },
         "ruzt-aarch64: EL1 MMU active with Device PL011 and W^X image pages",
         "ruzt-aarch64: synchronous exception returned to EL1",
         "ruzt-aarch64: GICv3 delivered and rearmed the virtual timer twice",
@@ -164,11 +168,23 @@ fn inject_memory_reservation(qemu: &OsStr, path: &Path, cpus: &str) {
         [0; 16],
         "expected empty memory reserve map"
     );
-    assert!(dtb[total - 16..].iter().all(|&b| b == 0));
-    let entry = [0x4020_0000u64.to_be_bytes(), 0x2_0000u64.to_be_bytes()].concat();
-    dtb.splice(reservation..reservation, entry);
+    // Reversed and overlapping unaligned entries jointly rule out all
+    // of 0x4020_0000..0x4022_0000 after outward rounding to full pages.
+    let mut regions = vec![(0x4021_ef01u64, 0x10feu64), (0x4020_0003, 0x1_f002)];
+    if cpus == "2" {
+        // Exhaust lower RAM through the start of the handoff. The kernel
+        // must skip the independently reserved staging window as well.
+        regions.push((0x4021_f000, 0x4040_0000 - 0x4021_f000));
+    }
+    let entries: Vec<u8> = regions
+        .into_iter()
+        .flat_map(|(address, size)| [address.to_be_bytes(), size.to_be_bytes()].concat())
+        .collect();
+    let added = entries.len();
+    assert!(dtb[total - added..].iter().all(|&b| b == 0));
+    dtb.splice(reservation..reservation, entries);
     dtb.truncate(total);
-    dtb[8..12].copy_from_slice(&((structure + 16) as u32).to_be_bytes());
-    dtb[12..16].copy_from_slice(&((strings + 16) as u32).to_be_bytes());
+    dtb[8..12].copy_from_slice(&((structure + added) as u32).to_be_bytes());
+    dtb[12..16].copy_from_slice(&((strings + added) as u32).to_be_bytes());
     std::fs::write(path, dtb).expect("stage FDT with a real reserved RAM window");
 }

@@ -8,7 +8,7 @@ const LIMIT_DEPTH: usize = 32;
 
 pub(super) use crate::boot_memory::Region;
 
-const MAX_RESERVED: usize = 32;
+pub(super) const MAX_RESERVED: usize = 32;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Reservations {
     entries: [Region; MAX_RESERVED],

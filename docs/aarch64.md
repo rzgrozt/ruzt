@@ -10,11 +10,15 @@ a UEFI program. The QEMU ELF layout places the FDT at the start of RAM;
 the bootstrap leaves a 1 MiB window before the executable at
 `0x4010_0000`. It validates the FDT header, table bounds and root-bus structure
 before selecting RAM, PL011, GICv3 and the virtual timer's PPI. It retains the
-header reservation map and validates static root `reserved-memory` regions. The early frame allocator excludes those
-ranges, the boot/FDT window and the staged ELF input; a QEMU fixture injects
-a real reserved range and checks both task allocations move past it. It does
-not yet implement a general reclaiming allocator or parse arbitrary nested
-bus address translations. No in-use FDT data are needed after enabling
+header reservation map and validates static root `reserved-memory` regions.
+An architecture-neutral, fixed-capacity ledger coalesces usable ranges,
+rounds them inward to complete pages, and excludes reserved pages first
+(including partial-page overlaps). The boot/FDT window and the staged ELF
+input are additional reservations. QEMU supplies unsorted overlapping FDT
+entries and verifies both allocations clear the excluded pages. A second
+topology fills the lower usable area so both allocations must also clear
+the staging window. This is not a general reclaiming allocator and does
+not parse arbitrary nested bus address translations. No in-use FDT data are needed after enabling
 translation.
 
 The assembly entry installs a private aligned stack and exception vectors,
@@ -118,10 +122,11 @@ A host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
    layout, interrupt and switching code. With the architecture-selected kernel
    entry and reserved-aware early frame carve in place, replace the
    boot-only bump allocator with shared reclaimable memory ownership.
-   First normalize usable and reserved ranges from both firmware inputs
-   and use an allocation ledger for aligned, reclaimable leases. Adopt it
-   for allocated user roots/page tables and generation-checked process
-   slots before allowing another CPU to use those roots.
+   The allocation-free map ledger now feeds ARM frame placement. Give it
+   an x86 firmware adapter with the existing BIOS/UEFI gates before changing
+   the global allocator. Adopt allocation-backed user roots and page tables
+   with validated retirement and generation-checked process slots before
+   allowing another CPU to use those roots.
 2. Promote the verified single-CPU timer, GICv3 IRQ path, and EL0 exception
    mechanism into reusable HAL components. Generalize context ownership,
    SPI routing and preemptive scheduling without relying on the smoke's

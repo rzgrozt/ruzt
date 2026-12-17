@@ -56,7 +56,7 @@ impl InitialImage {
 
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
     pub(super) fn stage(platform: &super::fdt::Platform) -> Result<Self, ErrorCode> {
-        use crate::boot_memory::{EarlyPages, Region};
+        use crate::boot_memory::{BootFrameRanges, MapError, Region};
         let ram = platform.ram;
         if ram.start > APP_MIN as u64
             || ram.end < (STAGED_AT + STAGED_BYTES) as u64
@@ -64,8 +64,10 @@ impl InitialImage {
         {
             return Err(ErrorCode::NoMemory);
         }
-        let mut reserved = platform.reserved;
-        for region in [
+        // Keep firmware's reservations and the kernel's reservations
+        // separate. A full firmware table still has room for the mandatory
+        // boot and image handoff exclusions, all handled by the same rules.
+        let local_reservations = [
             Region {
                 start: ram.start,
                 end: ram.start + BOOT_WINDOW,
@@ -74,10 +76,16 @@ impl InitialImage {
                 start: STAGED_AT as u64,
                 end: (STAGED_AT + STAGED_BYTES) as u64,
             },
-        ] {
-            reserved.push(region).map_err(|_| ErrorCode::NoMemory)?;
-        }
-        let mut allocator = EarlyPages::new(ram, reserved.as_slice()).ok_or(ErrorCode::NoMemory)?;
+        ];
+        let reserved = &[platform.reserved.as_slice(), &local_reservations];
+        // At most one more free extent than reservations in a single bank.
+        const MAX_FREE_EXTENTS: usize = super::fdt::MAX_RESERVED + 2 + 1;
+        let mut allocator =
+            BootFrameRanges::<MAX_FREE_EXTENTS>::from_firmware(&[ram], reserved, PAGE as u64)
+                .map_err(|error| match error {
+                    MapError::InvalidGeometry => ErrorCode::BadMessage,
+                    MapError::Capacity => ErrorCode::NoMemory,
+                })?;
         // SAFETY: The FDT bounds the RAM range. The QEMU harness places the
         // read-only handoff in this physical window. It is disjoint from the
         // kernel artifact, FDT, user copy destinations and stack.
@@ -86,7 +94,7 @@ impl InitialImage {
         let mut result = Self::inspect(&elf)?;
         for index in 0..2 {
             let region = allocator
-                .allocate(LEASE_PAGES as u64, PAGE as u64)
+                .take(LEASE_PAGES as u64, 1)
                 .ok_or(ErrorCode::NoMemory)?;
             let base = usize::try_from(region.start).map_err(|_| ErrorCode::NoMemory)?;
             // SAFETY: The allocator just leased this disjoint RAM window
