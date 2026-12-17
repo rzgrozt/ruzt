@@ -6,6 +6,9 @@
 
 use ruzt_abi::ErrorCode;
 
+mod fixed;
+pub use fixed::{FixedLayout, ImagePage};
+
 const ELF_HEADER_SIZE: usize = 64;
 const PROGRAM_HEADER_SIZE: usize = 56;
 const PT_LOAD: u32 = 1;

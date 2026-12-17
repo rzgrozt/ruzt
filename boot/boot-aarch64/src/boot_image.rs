@@ -2,9 +2,10 @@
 //! No relocations, interpreter, TLS, allocator or general ELF process loader.
 use core::ops::Range;
 use ruzt_abi::ErrorCode;
+pub(super) use ruzt_elf::ImagePage as Page;
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "none")))]
 use ruzt_elf::Machine;
-use ruzt_elf::{read_u32, Elf64};
+use ruzt_elf::{read_u32, Elf64, FixedLayout};
 
 const PAGE: usize = 4096;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
@@ -29,14 +30,6 @@ const _: () = assert!(
         && TASK_PHYS[1] + STACK_PHYS_OFFSET + PAGE <= STAGED_AT
 );
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Page {
-    Absent,
-    ReadOnly,
-    ReadWrite,
-    Execute,
-}
-
 pub(super) struct InitialImage {
     pub entry: usize,
     pub executable: Range<usize>,
@@ -54,63 +47,12 @@ fn image_header(buf: &[u8]) -> Result<&[u8], ErrorCode> {
 
 impl InitialImage {
     fn inspect(elf: &Elf64<'_>) -> Result<Self, ErrorCode> {
-        for header in elf.program_headers() {
-            // Null/LOAD/NOTE/PHDR/GNU_STACK only. In particular no interpreter,
-            // dynamic linking metadata, TLS, or executable stack opt-in.
-            let kind = read_u32(header, 0)?;
-            if !matches!(kind, 0 | 1 | 4 | 6 | 0x6474_e551)
-                || (kind == 0x6474_e551 && read_u32(header, 4)? & 1 != 0)
-            {
-                return Err(ErrorCode::BadMessage);
-            }
-        }
-
-        let entry = usize::try_from(elf.entry).map_err(|_| ErrorCode::BadMessage)?;
-        let mut executable = None;
-        let mut pages = [Page::Absent; PAGES];
-        for segment in elf.load_segments(PAGE as u64, APP_MAX as u64) {
-            let segment = segment?;
-            let start = segment.vaddr as usize;
-            let mem_bytes = segment.mem_size as usize;
-            if start < APP_MIN
-                || !start.is_multiple_of(PAGE)
-                || !segment.readable
-                || mem_bytes == 0
-                || (segment.alignment > 1
-                    && (!segment.alignment.is_power_of_two()
-                        || segment.alignment > PAGE as u64
-                        || segment.vaddr % segment.alignment
-                            != segment.file_offset % segment.alignment))
-            {
-                return Err(ErrorCode::BadMessage);
-            }
-            let end = start + mem_bytes;
-            let occupied =
-                &mut pages[(start - APP_MIN) / PAGE..(end.next_multiple_of(PAGE) - APP_MIN) / PAGE];
-            if occupied.iter().any(|&page| page != Page::Absent) {
-                return Err(ErrorCode::BadMessage);
-            }
-            let protection = if segment.executable {
-                if executable.is_some() {
-                    return Err(ErrorCode::BadMessage);
-                }
-                executable = Some(start..start + segment.data.len());
-                Page::Execute
-            } else if segment.writable {
-                Page::ReadWrite
-            } else {
-                Page::ReadOnly
-            };
-            occupied.fill(protection);
-        }
-        let executable = executable.ok_or(ErrorCode::BadMessage)?;
-        if !entry.is_multiple_of(4) || !executable.contains(&entry) {
-            return Err(ErrorCode::BadMessage);
-        }
+        let plan = FixedLayout::<PAGES>::plan(elf, APP_MIN as u64, PAGE as u64, 4)?;
+        // The fixed plan already bounds these addresses to APP_MIN..APP_MAX.
         Ok(Self {
-            entry,
-            executable,
-            pages,
+            entry: plan.entry as usize,
+            executable: plan.executable.start as usize..plan.executable.end as usize,
+            pages: plan.pages,
         })
     }
 

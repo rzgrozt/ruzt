@@ -61,3 +61,21 @@ fn rejects_wx_truncation_and_address_overflow() {
     let bounds = Elf64::parse(&bytes, Machine::AArch64, 2).unwrap();
     assert!(bounds.load_segments(4096, 0x2800).next().unwrap().is_err());
 }
+
+#[test]
+fn strict_fixed_plan_rejects_dynamic_images_and_unbacked_entries() {
+    let mut bytes = specimen(Machine::AArch64);
+    let elf = Elf64::parse(&bytes, Machine::AArch64, 2).unwrap();
+    let plan = FixedLayout::<2>::plan(&elf, 0x2000, 0x1000, 4).unwrap();
+    assert_eq!(plan.executable, 0x2000..0x2004);
+    assert_eq!(plan.pages, [ImagePage::Execute, ImagePage::Absent]);
+    assert!(FixedLayout::<2>::plan(&elf, 0x2001, 0x1000, 4).is_err());
+
+    bytes[24..32].copy_from_slice(&0x2004_u64.to_le_bytes());
+    let zero_fill = Elf64::parse(&bytes, Machine::AArch64, 2).unwrap();
+    assert!(FixedLayout::<2>::plan(&zero_fill, 0x2000, 0x1000, 4).is_err());
+
+    bytes[16..18].copy_from_slice(&3_u16.to_le_bytes());
+    let dynamic = Elf64::parse(&bytes, Machine::AArch64, 3).unwrap();
+    assert!(FixedLayout::<2>::plan(&dynamic, 0x2000, 0x1000, 4).is_err());
+}
