@@ -55,14 +55,16 @@ AArch64. PSCI powers off the guest cleanly.
 
 ## Verify
 
-With the pinned toolchain, GNU `timeout`, and QEMU's AArch64 system emulator:
+Install the pinned Rust toolchain and Clippy, GNU `timeout`, and QEMU's
+AArch64 system emulator. From the repository root:
 
 ```sh
-cargo check --locked -p ruzt-kernel --lib --no-default-features --features arch-aarch64 --target aarch64-unknown-none-softfloat
-cargo build --locked -p boot-aarch64 -p aarch64-probe --target aarch64-unknown-none-softfloat
-cargo test --locked -p boot-aarch64 --test qemu_boot -- --ignored --nocapture
-cargo test --locked -p ruzt-kernel --lib aarch64::
+tools/verify-aarch64-kernel.sh
 ```
+
+This runs the host parsers, checks the freestanding kernel and both
+executables, then boots a real QEMU guest. No cloud CI or physical device
+is needed.
 
 Set `QEMU_SYSTEM_AARCH64` to an absolute emulator path if it is not on
 `PATH`. The test builds both ELF images, supplies the separate probe to the
