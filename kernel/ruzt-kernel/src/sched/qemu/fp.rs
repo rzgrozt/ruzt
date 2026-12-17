@@ -21,6 +21,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Registers, x87_control) == 44);
 };
 
+#[allow(unsafe_code, reason = "invoke an assembly probe with owned fixture buffers")]
 pub(super) fn verify_yield(id: usize) -> bool {
     // Sample both CPUs with interrupts disabled, so the only possible move
     // between the samples is the scheduler switch exercised by the probe.
@@ -53,6 +54,7 @@ extern "C" fn scheduler_yield() {
 }
 
 #[unsafe(naked)]
+#[allow(unsafe_code, reason = "exercise explicit guest FP state only in the SMP fixture")]
 unsafe extern "C" fn yield_with_state(_expected: *const Registers, _observed: *mut Registers) {
     // System V: r12 retains our private output pointer across scheduling.
     // The stack is 16-byte aligned before the call. The test worker starts
