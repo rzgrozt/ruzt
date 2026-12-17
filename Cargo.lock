@@ -507,6 +507,7 @@ version = "0.1.0"
 dependencies = [
  "ruzt-abi",
  "ruzt-runtime",
+ "ruzt-virtio",
 ]
 
 [[package]]
