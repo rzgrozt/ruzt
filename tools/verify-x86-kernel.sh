@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Local verification for the supported x86-64 target. Does not publish, use CI,
+# write to a user disk, or activate a desktop environment.
+set -euo pipefail
+case "${1:-}" in
+  "") cet=0 ;;
+  --cet) cet=1 ;;
+  *) echo "Usage: $0 [--cet]" >&2; exit 2 ;;
+esac
+if (( $# > 1 )); then
+  echo "Usage: $0 [--cet]" >&2
+  exit 2
+fi
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+qemu_threads="${RUZT_QEMU_TEST_THREADS:-2}"
+
+printf '\n== Host library tests ==\n'
+cargo test --locked --lib \
+  -p ruzt-abi -p ruzt-cap -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel \
+  -p ruzt-virtio -p ruzt-fs -p ruzt-fs-protocol -p ruzt-volume
+
+printf '\n== Image tooling tests ==\n'
+cargo test --locked -p ruzt-image
+
+printf '\n== Bare-metal x86-64 kernel build ==\n'
+(cd kernel/ruzt-kernel && cargo build --locked --bin ruzt-kernel)
+
+printf '\n== BIOS, UEFI, userspace and device fixtures (disposable QEMU guests) ==\n'
+cargo test --locked -p boot-x86_64 --test boot_test -- --nocapture --test-threads="$qemu_threads"
+
+if (( cet )); then
+  printf '\n== Optional CET: KVM must expose both IBT and user shadow stacks ==\n'
+  cargo test --locked -p boot-x86_64 --test boot_test -- test_cet_under_kvm \
+    --ignored --nocapture --test-threads=1
+else
+  printf '\nCET/KVM was not tested; use --cet on a capable KVM host.\n'
+fi
