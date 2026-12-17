@@ -13,7 +13,9 @@ tools/verify-x86-kernel.sh
 
 Use `--cet` only when KVM is available and QEMU can expose both supervisor
 indirect branch tracking and user shadow stacks from the host CPU. An omitted
-or unsupported hardware test is not a pass. The test harness uses disposable
+or unsupported hardware test is not a pass. Use `--tpm` separately for the
+virtual TPM transport check with swtpm and OVMF installed; it is not an
+attestation of physical hardware or proof of an encrypted mount. The test harness uses disposable
 images; do not substitute any real disk.
 
 ## Verification matrix

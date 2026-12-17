@@ -2,16 +2,30 @@
 # Local verification for the supported x86-64 target. Does not publish, use CI,
 # write to a user disk, or activate a desktop environment.
 set -euo pipefail
-case "${1:-}" in
-  "") cet=0 ;;
-  --cet) cet=1 ;;
-  *) echo "Usage: $0 [--cet]" >&2; exit 2 ;;
-esac
-if (( $# > 1 )); then
-  echo "Usage: $0 [--cet]" >&2
-  exit 2
-fi
+cet=0
+tpm=0
+while (( $# )); do
+  case "$1" in
+    --cet) cet=1 ;;
+    --tpm) tpm=1 ;;
+    *) echo "Usage: $0 [--cet] [--tpm]" >&2; exit 2 ;;
+  esac
+  shift
+done
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+# Bootloader's nested cargo install runs outside this checkout. Do not let it
+# fall back to a different default toolchain in that directory.
+pinned="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
+test -n "$pinned"
+if command -v rustup >/dev/null 2>&1; then
+  toolbin="$(dirname "$(rustup which --toolchain "$pinned" cargo)")"
+else
+  host="$(rustc -vV | sed -n 's/^host: //p')"
+  toolbin="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$pinned-$host/bin"
+fi
+if [[ -x "$toolbin/cargo" && -x "$toolbin/rustc" ]]; then
+  export PATH="$toolbin:$PATH"
+fi
 qemu_threads="${RUZT_QEMU_TEST_THREADS:-2}"
 cache="$(mktemp -d "${TMPDIR:-/tmp}/ruzt-kernel-checks.XXXXXX")"
 trap 'rm -rf -- "$cache"' EXIT
@@ -41,6 +55,17 @@ cargo test --locked -p boot-x86_64 --test boot_test -- --nocapture --test-thread
 
 printf '\n== Ordinary optimized BIOS and UEFI smoke (no guest test features) ==\n'
 cargo test --locked -p boot-x86_64 --test release_boot -- --nocapture
+
+printf '\n== Private unlock memory budget and bounded entropy in guests ==\n'
+cargo test --locked -p boot-x86_64 --test unlock_memory -- --nocapture
+cargo test --locked -p boot-x86_64 --test trust_test -- --nocapture
+
+if (( tpm )); then
+  printf '\n== Optional TPM: Q35 guests with swtpm ==\n'
+  cargo test --locked -p boot-x86_64 --test trust_test -- --ignored --nocapture
+else
+  printf '\nVirtual TPM was not tested; use --tpm with swtpm and OVMF installed.\n'
+fi
 
 if (( cet )); then
   printf '\n== Optional CET: KVM must expose both IBT and user shadow stacks ==\n'
