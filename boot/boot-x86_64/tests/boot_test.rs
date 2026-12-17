@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 mod ivshmem;
 
+#[path = "support/ppm.rs"]
+mod ppm;
+
 // Firmware boot under TCG is sensitive to several guests competing on a
 // small CI runner. Keep independent image builds parallel.
 static QEMU_SLOT: Mutex<()> = Mutex::new(());
@@ -852,11 +855,13 @@ fn assert_tile_color(vm: &mut Child, path: &Path, color: [u8; 3], deadline: Inst
     monitor(vm, &format!("screendump \"{path}\""));
     loop {
         if let Ok(image) = std::fs::read(path) {
-            if let Some((width, pixels)) = ppm_pixels(&image) {
-                let x = width - 28;
-                let y = 28;
-                let offset = 3 * (y * width + x);
-                assert_eq!(&pixels[offset..offset + 3], &color, "Tile pixel in {path}");
+            if let Some(screenshot) = ppm::Screenshot::parse(&image) {
+                let (width, height) = screenshot.dimensions();
+                assert!(width >= 40 && height >= 40, "Unexpected screenshot size: {width}x{height}");
+                assert!(
+                    screenshot.region_is(width - 29, 27, 3, 3, color),
+                    "Incorrect 3x3 tile region in {path}, expected {color:?}",
+                );
                 return;
             }
         }
@@ -866,21 +871,6 @@ fn assert_tile_color(vm: &mut Child, path: &Path, color: [u8; 3], deadline: Inst
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-fn ppm_pixels(image: &[u8]) -> Option<(usize, &[u8])> {
-    let mut parts = image.splitn(4, |&byte| byte == b'\n');
-    if parts.next()? != b"P6" {
-        return None;
-    }
-    let mut dimensions = std::str::from_utf8(parts.next()?).ok()?.split_whitespace();
-    let width = dimensions.next()?.parse::<usize>().ok()?;
-    let height = dimensions.next()?.parse::<usize>().ok()?;
-    if parts.next()? != b"255" || width < 40 || height < 40 {
-        return None;
-    }
-    let pixels = parts.next()?;
-    (pixels.len() == width.checked_mul(height)?.checked_mul(3)?).then_some((width, pixels))
 }
 
 fn assert_markers(serial: &str, markers: &[&str]) {
