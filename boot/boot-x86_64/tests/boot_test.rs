@@ -422,8 +422,71 @@ enum Services {
     CpuBoundConsole,
     FaultingConsole,
     ExitingConsole,
+    GpuConsole,
     BlockConsole,
     FilesystemConsole,
+}
+
+#[test]
+fn test_virtio_gpu_presents_after_service_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let disk = build_image(temp.path(), "qemu-rootsrv-test", Services::GpuConsole);
+    let serial_path = temp.path().join("serial.log");
+    let devices = [
+        "-machine", "q35", "-cpu", "max", "-vga", "std",
+        "-device", "intel-iommu,caching-mode=on,intremap=on",
+        "-device", "virtio-gpu-pci,id=ruztgpu,addr=5,disable-legacy=on,iommu_platform=on,xres=640,yres=480",
+    ];
+    let mut guest = start_guest_with_devices(&disk, &serial_path, &devices);
+    let mut check = |marker: &str, file: &str, color: [u8; 3], old_pixel: [u8; 3]| {
+        wait_for_serial(
+            &mut guest.child,
+            &serial_path,
+            marker,
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        let picture = temp.path().join(file);
+        monitor(
+            &mut guest.child,
+            &format!("screendump {} ruztgpu 0", picture.display()),
+        );
+        let deadline = Instant::now() + ACTION_TIMEOUT;
+        loop {
+            if let Ok(ppm) = std::fs::read(&picture) {
+                if let Some((width, pixels)) = ppm_pixels(&ppm) {
+                    assert_eq!(width, 640);
+                    assert_eq!(pixels.len(), 640 * 480 * 3);
+                    let probe =
+                        |x: usize, y: usize| &pixels[(y * width + x) * 3..(y * width + x) * 3 + 3];
+                    assert_eq!(probe(28, 38), color);
+                    assert_eq!(probe(10, 10), old_pixel);
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no screenshot of the named VirtIO scanout"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The fixture blocks after the first scanout so the monitor cannot
+        // race the driver's replacement.
+        if file == "before.ppm" {
+            monitor(&mut guest.child, "sendkey spc");
+        }
+    };
+    check(
+        "rootsrv: first fenced GPU scanout is ready for capture",
+        "before.ppm",
+        [0xa4, 0x67, 0x45],
+        [0xa4, 0x67, 0x45],
+    );
+    check(
+        "rootsrv: replaced GPU driver rejected stale endpoint and presented a fresh scanout",
+        "after.ppm",
+        [0xba, 0x78, 0x2f],
+        [0, 0, 0],
+    );
 }
 
 #[test]
@@ -671,6 +734,7 @@ fn build_firmware_image(
 
     let programs = match services {
         Services::None => &[][..],
+        Services::GpuConsole => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv", "virtiogpud"][..],
         Services::FilesystemConsole => &[
             "rootsrv",
             "consoled",
@@ -714,6 +778,7 @@ fn build_firmware_image(
             }
             Services::FaultingConsole => build.args(["--features", "consoled/qemu-fault-test"]),
             Services::ExitingConsole => build.args(["--features", "consoled/qemu-exit-test"]),
+            Services::GpuConsole => build.args(["-p","virtiogpud","--features","rootsrv/qemu-gpu-test,virtiogpud/qemu-restart-test"]),
             Services::BlockConsole => build.args([
                 "--features",
                 "rootsrv/qemu-block-test,virtioblkd/qemu-restart-test",

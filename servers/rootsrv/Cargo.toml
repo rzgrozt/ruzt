@@ -8,6 +8,7 @@ qemu-pci-intx-test = []
 qemu-boot-programs-test = []
 qemu-pcid-test = []
 qemu-block-test = []
+qemu-gpu-test = []
 qemu-ipc-badge-test = []
 qemu-fs-test = []
 
