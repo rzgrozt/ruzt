@@ -1,0 +1,8 @@
+[package]
+name = "ruzt-volume"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ruzt-fs = { path = "../ruzt-fs" }
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
