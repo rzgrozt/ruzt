@@ -1027,6 +1027,9 @@ fn main() -> ! {
                 if !recovered {
                     monitor_filesystem = false;
                     write_line("rootsrv: native filesystem offline; no further retries this boot");
+                } else {
+                    #[cfg(feature = "qemu-remount-test")]
+                    file_service::stop_replacement().expect("stop the test replacement");
                 }
             }
             WAIT_ENDPOINT_CLOSED => console_is_open = false,

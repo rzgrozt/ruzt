@@ -101,7 +101,7 @@ fn main() -> ! {
             discard(REPLY);
             continue;
         }
-        #[cfg(feature = "qemu-test")]
+        #[cfg(any(feature = "qemu-test", feature = "qemu-volume-test"))]
         if message.sender_badge == 0 && message.label == ruzt_fs_protocol::TEST_EXIT {
             ruzt_runtime::syscall::exit(23);
         }

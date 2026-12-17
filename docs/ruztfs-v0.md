@@ -52,12 +52,37 @@ Linux filesystem, a general-purpose disk layout or a large-volume backend.
 It has no password, encryption/recovery key, hardware power-loss certification
 or complete DE-facing session manager.
 
+## Live service failures
+
+For a mounted development volume, the normal supervisor watches the filesrv
+process status alongside its input sources. On the first unexpected exit it
+invalidates client grants, retires both directions of the old block RPC channel
+and waits for the old driver to be reaped before reclaiming device/DMA and
+memory authority. A replacement driver gets fresh request/reply channels;
+filesrv mounts the last valid checkpoint and obtains a new root capability.
+The supervisor **does not reissue an interrupted mutation**. A client must
+reacquire authority and inspect the committed object/version before deciding
+whether to make a new edit. There is no automatic transparent migration of
+open application handles, leases or edits.
+
+The device operation limit is five seconds. The block RPC allows seven seconds
+for request/completion delivery and the driver sends replies with a deadline.
+The filesystem client has a separate two-second call budget: a slow commit can
+outlive its caller. A client timeout alone does not prove a failed commit.
+Failed handshakes, a driver which does not confirm exit before its deadline,
+or a second filesrv exit disable automatic recovery for the rest of that boot.
+A failed drain is not permission to recycle hardware resources. Input/console
+can continue once bounded recovery returns. Guest mounts still require
+**writable media advertising flush**; read-only inspection is a separate host
+tool, not a read-only guest mount. Nothing here enables encrypted user storage.
+
 ## Regression evidence
 
 ```sh
 cargo test --locked -p ruzt-fs -p ruzt-fs-protocol -p ruzt-volume -p ruzt-image
 cargo test --locked -p boot-x86_64 --test boot_test test_native_volume_mount_without_test_rpc_leaves_image_unchanged -- --exact
 cargo test --locked -p boot-x86_64 --test boot_test test_ruztfs_reopens_committed_document_across_guests -- --exact
+cargo test --locked -p boot-x86_64 --test boot_test test_native_volume_reaps_failed_peers_and_remounts_without_replay -- --exact
 ```
 
 The first QEMU fixture checks that a mounted, unmodified image remains identical
@@ -76,3 +101,11 @@ A fresh guest and the separate read-only host mount verify the old identity,
 version and all bytes. Abruptly stopping QEMU is not the same as cutting power
 to the host drive. The host fault model separately injects dropped and torn
 writes and failed persistence barriers, including checkpoint reclamation.
+
+
+The live-remount fixture leaves an actual block read accepted with no receiver
+for its old reply. Without rebooting, the supervisor verifies the old file
+grant is unusable, reopens and checks all 4100 bytes of acknowledged version
+2, and only then saves a separate version 3. The replacement exits deliberately:
+there is exactly one restart, the guest still processes Space, and a read-only
+host mount sees the independently verified version 3, not the abandoned edit.

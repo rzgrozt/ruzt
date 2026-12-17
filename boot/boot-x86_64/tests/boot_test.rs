@@ -466,6 +466,7 @@ enum Services {
     InputConsole,
     FilesystemConsole,
     VolumeConsole,
+    RecoverVolumeConsole,
     MountedVolume,
 }
 
@@ -934,6 +935,10 @@ fn build_firmware_image(
                 "--features",
                 "rootsrv/dev-volume,filesrv/dev-volume",
             ]),
+            Services::RecoverVolumeConsole => build.args([
+                "--features",
+                "rootsrv/qemu-remount-test,filesrv/qemu-remount-test",
+            ]),
             Services::VolumeConsole => build.args([
                 "--features",
                 "rootsrv/qemu-volume-test,filesrv/qemu-volume-test",
@@ -1257,4 +1262,68 @@ fn test_native_volume_mount_without_test_rpc_leaves_image_unchanged() {
         assert!(!serial.contains("filesrv: volatile native filesystem ready"));
     }
     assert_eq!(std::fs::read(path).unwrap(), damaged);
+}
+
+#[test]
+fn test_native_volume_reaps_failed_peers_and_remounts_without_replay() {
+    let temp = tempfile::tempdir().unwrap();
+    let boot = build_image(
+        temp.path(),
+        "qemu-rootsrv-test",
+        Services::RecoverVolumeConsole,
+    );
+    let path = temp.path().join("live-remount.img");
+    ruzt_image::create(&path, 16).unwrap();
+    let drive = format!(
+        "if=none,id=native,format=raw,cache=writeback,file={}",
+        path.display()
+    );
+    let devices = [
+        "-machine",
+        "q35",
+        "-cpu",
+        "max",
+        "-device",
+        "intel-iommu,caching-mode=on,intremap=on",
+        "-drive",
+        &drive,
+        "-device",
+        "virtio-blk-pci,drive=native,addr=5,disable-legacy=on,iommu_platform=on",
+    ];
+    let serial_path = temp.path().join("remount.log");
+    {
+        let mut guest = start_guest_with_devices(&boot, &serial_path, &devices);
+        let stopped = "rootsrv: native filesystem offline; no further retries this boot";
+        let serial = wait_for_serial(
+            &mut guest.child,
+            &serial_path,
+            stopped,
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        assert_markers(&serial, &[
+            "filesrv: left an accepted block read without a reply receiver",
+            "rootsrv: interrupted save returned no success acknowledgement",
+            "rootsrv: reaped old block driver and established a fresh session without replay",
+            "rootsrv: stale file grant refused and last acknowledged bytes verified without guest reboot",
+            "rootsrv: native filesystem remounted with fresh authority; no edit replayed",
+            stopped,
+        ]);
+        assert_eq!(serial.matches("rootsrv: reaped old block driver and established a fresh session without replay").count(), 1);
+        monitor(&mut guest.child, "sendkey spc");
+        wait_for_serial(
+            &mut guest.child,
+            &serial_path,
+            "rootsrv: Space key received",
+            Instant::now() + ACTION_TIMEOUT,
+        );
+    }
+    let volume = ruzt_image::open_read_only(&path).unwrap();
+    let store = volume.store().unwrap();
+    let doc = store.lookup(store.root(), "memo").unwrap();
+    let info = store.info(doc).unwrap();
+    assert_eq!((info.id.0, info.version, info.bytes), (2, 3, 4100));
+    let mut out = [0; 4100];
+    assert_eq!(store.read(doc, 0, &mut out).unwrap(), (4100, 3));
+    assert_eq!(out[..4096], [0x51; 4096]);
+    assert_eq!(&out[4096..], b"back");
 }

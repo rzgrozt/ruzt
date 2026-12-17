@@ -56,6 +56,22 @@ impl Device for Disk {
             ruzt_runtime::debug_print(format_args!(
                 "filesrv: interrupted replacement after data flush before checkpoint publication\n"
             ));
+            #[cfg(feature = "qemu-remount-test")]
+            {
+                // Leave a read accepted on the old block session with NO
+                // receiver for its reply. Do not use this shared frame again.
+                let read = block::Request {
+                    operation: block::READ,
+                    sector: 0,
+                    sectors: 8,
+                };
+                let deadline =
+                    ruzt_runtime::syscall::monotonic_ns()?.saturating_add(block::RPC_TIMEOUT_NS);
+                ruzt_ipc::send_until(SEND, &read.message(), deadline)?;
+                ruzt_runtime::debug_print(format_args!(
+                    "filesrv: left an accepted block read without a reply receiver\n"
+                ));
+            }
             ruzt_runtime::syscall::exit(25);
         }
         Ok(())

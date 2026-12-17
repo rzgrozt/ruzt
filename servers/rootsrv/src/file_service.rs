@@ -132,9 +132,55 @@ pub(super) fn remount_after_exit() -> Result<(), ErrorCode> {
         }
         return Err(error);
     }
+    #[cfg(feature = "qemu-remount-test")]
+    verify_replacement()?;
     super::write_line(
         "rootsrv: native filesystem remounted with fresh authority; no edit replayed",
     );
+    Ok(())
+}
+
+#[cfg(feature = "qemu-remount-test")]
+fn verify_replacement() -> Result<(), ErrorCode> {
+    const FILE: u8 = 10;
+    if ruzt_ipc::send_until(slot(FILE), &IpcMessage::default(), 0) != Err(ErrorCode::InvalidCap) {
+        return Err(ErrorCode::BadMessage);
+    }
+    let reopened = client().call(
+        slot(ROOT),
+        named(Op::Lookup, b"memo"),
+        b"memo",
+        Some(slot(FILE)),
+    )?;
+    verify_saved_document(&reopened)?;
+    // This is a new edit against the observed v2, NOT the uncertain request.
+    const EDIT: u8 = 11;
+    let mut begin = Request::new(Op::Begin);
+    begin.expected_version = 2;
+    assert_eq!(
+        client()
+            .call(slot(FILE), begin, b"", Some(slot(EDIT)))?
+            .response
+            .status,
+        Status::Ok
+    );
+    let mut write = Request::new(Op::Write);
+    write.value = 4096;
+    write.count = 4;
+    assert_eq!(
+        client()
+            .call(slot(EDIT), write, b"back", None)?
+            .response
+            .status,
+        Status::Ok
+    );
+    let saved = client().call(slot(EDIT), Request::new(Op::Commit), b"", None)?;
+    assert_eq!(
+        saved.response.info.map(|i| (i.id.0, i.version, i.bytes)),
+        Some((2, 3, 4100))
+    );
+
+    super::write_line("rootsrv: stale file grant refused and last acknowledged bytes verified without guest reboot");
     Ok(())
 }
 
@@ -547,24 +593,7 @@ fn verify_volume() -> Result<(), ErrorCode> {
         super::write_line("rootsrv: interrupted save returned no success acknowledgement");
     } else {
         assert_eq!(lookup.response.status, Status::Ok);
-        let info = lookup.response.info.unwrap();
-        assert_eq!((info.id.0, info.version, info.bytes), (2, 2, 4100));
-        let mut read = Request::new(Op::Read);
-        read.count = 4096;
-        assert_eq!(
-            client().call(slot(FILE), read, b"", None)?.response.count,
-            4096
-        );
-        let mut data = [0; 4096];
-        client().read_buffer(&mut data)?;
-        assert!(data.iter().all(|b| *b == 0x51));
-        read.value = 4096;
-        assert_eq!(
-            client().call(slot(FILE), read, b"", None)?.response.count,
-            4
-        );
-        client().read_buffer(&mut data[..4])?;
-        assert_eq!(&data[..4], b"tail");
+        verify_saved_document(&lookup)?;
         let retained = snapshot_generation(Op::SnapshotNext, 0)?.ok_or(ErrorCode::BadMessage)?;
         assert_eq!(snapshot_generation(Op::SnapshotNext, retained)?, None);
         let mut release = Request::new(Op::SnapshotRelease);
@@ -619,4 +648,37 @@ fn snapshot_generation(op: Op, cursor: u64) -> Result<Option<u64>, ErrorCode> {
         Status::End if op == Op::SnapshotNext => Ok(None),
         _ => Err(ErrorCode::BadMessage),
     }
+}
+
+#[cfg(feature = "qemu-volume-test")]
+fn verify_saved_document(lookup: &ruzt_fs_client::Reply) -> Result<(), ErrorCode> {
+    const FILE: u8 = 10;
+    let info = lookup.response.info.unwrap();
+    assert_eq!((info.id.0, info.version, info.bytes), (2, 2, 4100));
+    let mut read = Request::new(Op::Read);
+    read.count = 4096;
+    assert_eq!(
+        client().call(slot(FILE), read, b"", None)?.response.count,
+        4096
+    );
+    let mut data = [0; 4096];
+    client().read_buffer(&mut data)?;
+    assert!(data.iter().all(|b| *b == 0x51));
+    read.value = 4096;
+    assert_eq!(
+        client().call(slot(FILE), read, b"", None)?.response.count,
+        4
+    );
+    client().read_buffer(&mut data[..4])?;
+    assert_eq!(&data[..4], b"tail");
+    Ok(())
+}
+
+/// Fixture only: prove the ordinary supervisor stops after one recovery.
+#[cfg(feature = "qemu-remount-test")]
+pub(super) fn stop_replacement() -> Result<(), ErrorCode> {
+    let mut request = Request::new(Op::Info).message();
+    request.label = ruzt_fs_protocol::TEST_EXIT;
+    assert!(client().exchange(slot(REQUEST), request, None).is_err());
+    Ok(())
 }
