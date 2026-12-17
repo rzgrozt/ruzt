@@ -50,3 +50,19 @@ when detached ESP payload names contain invalid data. Unsigned and altered
 images must be rejected by enrolled firmware, and an otherwise valid capsule
 must refuse to start Ruzt when Secure Boot is not enrolled. No test keys or
 signed images belong in the repository.
+
+### Same-guest measured boot
+
+With `swtpm` and `llvm-strip` installed, the optional combined check is:
+
+```sh
+tools/verify-uefi-authentication.sh --measured
+```
+
+It signs the alternate test kernel built with `qemu-tpm-test`. In a single
+Secure Boot-enabled guest, the authenticated capsule must enter Ruzt, extend
+and read the SHA-256 measurement of its embedded initrd in a real emulated
+TPM's PCR9, and reach the native filesystem. The only TPM device is a private
+`swtpm` backend; no host TPM access or unsealing is performed. This joins the
+authentication and measurement checks without granting storage custody or
+proving TPM policy-based key release.

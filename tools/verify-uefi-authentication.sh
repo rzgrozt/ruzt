@@ -5,7 +5,21 @@ umask 077
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$repo"
 
-for cmd in cargo openssl sbsign sbverify virt-fw-vars qemu-system-x86_64 sfdisk mkfs.fat mmd mcopy python3 tar; do
+measured=false
+if [[ $# == 1 && $1 == --measured ]]; then
+    measured=true
+elif [[ $# != 0 ]]; then
+    printf 'Usage: %s [--measured]\n' "$0" >&2
+    exit 2
+fi
+extra=()
+kernel_features=()
+if "$measured"; then
+    extra=(llvm-strip swtpm)
+    kernel_features=(--features qemu-tpm-test)
+fi
+
+for cmd in cargo openssl sbsign sbverify virt-fw-vars qemu-system-x86_64 sfdisk mkfs.fat mmd mcopy python3 tar "${extra[@]}"; do
     command -v "$cmd" >/dev/null || { printf 'Missing local prerequisite: %s\n' "$cmd" >&2; exit 2; }
 done
 code=${OVMF_CODE:-/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd}
@@ -19,9 +33,23 @@ programs=(rootsrv consoled pcid virtioblkd filesrv virtiogpud virtioinputd)
 names=()
 for name in "${programs[@]}"; do names+=(-p "$name"); done
 (cd servers && cargo build --locked --target x86_64-unknown-none --target-dir "$target" "${names[@]}")
-(cd kernel/ruzt-kernel && cargo build --locked --target-dir "$target")
+(cd kernel/ruzt-kernel && cargo build --locked --target-dir "$target" "${kernel_features[@]}")
 guest="$target/x86_64-unknown-none/debug"
-tar --format=ustar --mtime=@0 --owner=0 --group=0 -cf "$work/initrd" -C "$guest" -- "${programs[@]}"
+archive_source="$guest"
+if "$measured"; then
+    archive_source="$work/programs"
+    mkdir -- "$archive_source"
+    # The measurement fixture accepts an archive of at most 4 MiB.
+    # Strip only disposable ELF copies; never touch the shared build cache.
+    for program in "${programs[@]}"; do
+        llvm-strip --strip-debug -o "$archive_source/$program" "$guest/$program"
+    done
+fi
+tar --format=ustar --mtime=@0 --owner=0 --group=0 -cf "$work/initrd" -C "$archive_source" -- "${programs[@]}"
+if "$measured" && [[ $(stat -c %s "$work/initrd") -gt 4194304 ]]; then
+    echo 'Measured archive exceeds the kernel fixture limit of 4 MiB.' >&2
+    exit 1
+fi
 RUZT_AUTH_KERNEL="$guest/ruzt-kernel" RUZT_AUTH_INITRD="$work/initrd" \
     cargo build --locked -p ruzt-secure-efi --target x86_64-unknown-uefi --target-dir "$target" \
       -Zbuild-std=core -Zbuild-std-features=compiler-builtins-mem
@@ -42,6 +70,7 @@ virt-fw-vars --input "$vars" --output "$work/unenrolled.fd" \
     --delete PK --delete KEK --delete db --delete dbx --set-false SecureBootEnable >/dev/null
 sbsign --key "$work/db.key" --cert "$work/db.crt" --output "$work/signed.efi" "$unsigned"
 sbverify --cert "$work/db.crt" "$work/signed.efi"
+if ! "$measured"; then
 # Both protected byte ranges are tested independently without running
 # corrupted code. The archive mutation is in tar padding.
 python3 - "$work" "$guest/ruzt-kernel" <<'PY'
@@ -65,6 +94,8 @@ for payload in archive kernel; do
         exit 1
     fi
 done
+
+fi
 
 make_esp() {
     local image=$1 efi=$2
@@ -90,10 +121,12 @@ PARTITIONS
 }
 
 make_esp "$work/signed.img" "$work/signed.efi"
-make_esp "$work/unsigned.img" "$unsigned"
-make_esp "$work/altered-archive.img" "$work/altered-archive.efi"
-make_esp "$work/altered-kernel.img" "$work/altered-kernel.efi"
-python3 - "$work" "$code" <<'PY'
+if ! "$measured"; then
+    make_esp "$work/unsigned.img" "$unsigned"
+    make_esp "$work/altered-archive.img" "$work/altered-archive.efi"
+    make_esp "$work/altered-kernel.img" "$work/altered-kernel.efi"
+fi
+python3 - "$work" "$code" "$measured" <<'PY'
 from pathlib import Path
 import re
 import shutil
@@ -101,48 +134,89 @@ import subprocess
 import sys
 import time
 
-directory, firmware = map(Path, sys.argv[1:])
+directory, firmware = map(Path, sys.argv[1:3])
+measured = sys.argv[3] == "true"
 firmware_refusal = (b"Security Violation", b"Access Denied -- rejected probably by Secure Boot")
-for case, image, store, expected in [
-    ("accepted", "signed.img", directory / "secure.fd", (b"rootsrv: supervised volatile native filesystem ready",)),
-    ("unsigned", "unsigned.img", directory / "secure.fd", firmware_refusal),
-    ("altered-archive", "altered-archive.img", directory / "secure.fd", firmware_refusal),
-    ("altered-kernel", "altered-kernel.img", directory / "secure.fd", firmware_refusal),
-    ("unenrolled", "signed.img", directory / "unenrolled.fd", (b"Ruzt: Secure Boot required",)),
-]:
+filesystem_ready = (b"rootsrv: supervised volatile native filesystem ready",)
+admitted = (b"Ruzt: admitted authenticated EFI capsule",)
+cases = [
+    ("accepted", "signed.img", directory / "secure.fd", [admitted, filesystem_ready]),
+    ("unsigned", "unsigned.img", directory / "secure.fd", [firmware_refusal]),
+    ("altered-archive", "altered-archive.img", directory / "secure.fd", [firmware_refusal]),
+    ("altered-kernel", "altered-kernel.img", directory / "secure.fd", [firmware_refusal]),
+    ("unenrolled", "signed.img", directory / "unenrolled.fd", [(b"Ruzt: Secure Boot required",)]),
+]
+if measured:
+    cases = [(
+        "authenticated-measurement", "signed.img", directory / "secure.fd",
+        [admitted, (b"TPM fixture: GetRandom and measured initrd PCR9 verified",), filesystem_ready],
+    )]
+
+
+def stop(child):
+    if child is not None and child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+for case, image, store, expected in cases:
     nvram = directory / f"{case}-vars.fd"
     shutil.copyfile(store, nvram)
     serial = directory / f"{case}.serial"
     stderr = directory / f"{case}.stderr"
+    tpm = guest = None
+
+    def matches(output):
+        return all(any(marker in output for marker in group) for group in expected)
+
     with stderr.open("wb") as errors:
-        guest = subprocess.Popen([
-            "qemu-system-x86_64", "-machine", "q35,smm=on", "-cpu", "max",
-            "-m", "512", "-display", "none", "-monitor", "none", "-no-reboot",
-            "-net", "none", "-global", "driver=cfi.pflash01,property=secure,value=on",
-            "-drive", f"if=pflash,format=raw,readonly=on,file={firmware}",
-            "-drive", f"if=pflash,format=raw,file={nvram}",
-            "-drive", f"format=raw,snapshot=on,file={directory / image}",
-            "-serial", f"file:{serial}",
-        ], stdout=subprocess.DEVNULL, stderr=errors)
         try:
+            devices = []
+            if measured:
+                state, socket = directory / "tpm-state", directory / "tpm-ctrl"
+                state.mkdir(mode=0o700)
+                tpm = subprocess.Popen([
+                    "swtpm", "socket", "--tpm2", "--tpmstate", f"dir={state},mode=0600",
+                    "--ctrl", f"type=unixio,path={socket},mode=0600",
+                ], stdout=subprocess.DEVNULL, stderr=errors)
+                until = time.monotonic() + 3
+                while not socket.exists():
+                    if tpm.poll() is not None or time.monotonic() >= until:
+                        raise SystemExit(f"private swtpm did not become ready: {stderr.read_text()}")
+                    time.sleep(0.01)
+                devices = [
+                    "-chardev", f"socket,id=tpmsock,path={socket}",
+                    "-tpmdev", "emulator,id=tpm0,chardev=tpmsock",
+                    "-device", "tpm-tis,tpmdev=tpm0",
+                ]
+            guest = subprocess.Popen([
+                "qemu-system-x86_64", "-machine", "q35,smm=on", "-cpu", "max",
+                "-m", "512", "-display", "none", "-monitor", "none", "-no-reboot",
+                "-net", "none", "-global", "driver=cfi.pflash01,property=secure,value=on",
+                "-drive", f"if=pflash,format=raw,readonly=on,file={firmware}",
+                "-drive", f"if=pflash,format=raw,file={nvram}",
+                "-drive", f"format=raw,snapshot=on,file={directory / image}",
+                "-serial", f"file:{serial}",
+                *devices,
+            ], stdout=subprocess.DEVNULL, stderr=errors)
             until = time.monotonic() + 45
             output = b""
             while guest.poll() is None and time.monotonic() < until:
                 output = serial.read_bytes() if serial.exists() else b""
-                if any(marker in output for marker in expected):
+                if matches(output):
                     break
                 time.sleep(0.05)
-            if not any(marker in output for marker in expected) or (
-                case != "accepted" and re.search(br"admitted authenticated EFI capsule|Ruzt booting|rootsrv process created", output)
+            if not matches(output) or (
+                case not in {"accepted", "authenticated-measurement"}
+                and re.search(br"admitted authenticated EFI capsule|Ruzt booting|rootsrv process created", output)
             ):
                 raise SystemExit(f"{case}: expected {expected!r}\n{output.decode(errors='replace')}\n{stderr.read_text()}")
             print(f"UEFI authentication: {case} passed", flush=True)
         finally:
-            if guest.poll() is None:
-                guest.terminate()
-                try:
-                    guest.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    guest.kill()
-                    guest.wait()
+            stop(guest)
+            stop(tpm)
 PY
