@@ -119,7 +119,7 @@ pub(super) fn counter() -> u64 {
     ticks
 }
 
-fn set_timer(deadline: u64) {
+pub(super) fn set_timer(deadline: u64) {
     // SAFETY: The virtual timer is owned exclusively by this bootstrap.
     unsafe {
         asm!(
@@ -129,7 +129,7 @@ fn set_timer(deadline: u64) {
     }
 }
 
-fn disable_timer() {
+pub(super) fn disable_timer() {
     // SAFETY: Disarm the owned virtual timer before deactivating its level IRQ.
     unsafe { asm!("msr cntv_ctl_el0, xzr", "isb", options(nostack)) };
 }
@@ -274,6 +274,17 @@ pub(super) fn send_sgi(affinity: u64, intid: u32) {
         asm!("dsb ishst", "msr icc_sgi1r_el1, {cmd}", "isb", cmd = in(reg) command,
                  options(nostack))
     };
+}
+
+pub(super) fn monotonic_ns() -> u64 {
+    let now = u128::from(counter()) * 1_000_000_000 / u128::from(frequency());
+    u64::try_from(now).unwrap_or(u64::MAX)
+}
+
+pub(super) fn native_deadline_ticks(nanoseconds: u64) -> Option<u64> {
+    // Round *up* so the first IRQ cannot precede the requested deadline.
+    let ticks = (u128::from(nanoseconds) * u128::from(frequency())).div_ceil(1_000_000_000);
+    u64::try_from(ticks).ok()
 }
 
 pub(super) fn arm_user_slice() {

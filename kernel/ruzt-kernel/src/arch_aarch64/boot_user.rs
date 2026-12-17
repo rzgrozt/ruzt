@@ -18,6 +18,8 @@ use spin::Mutex;
 
 global_asm!(include_str!("user.S"));
 
+mod notification_wait;
+
 unsafe extern "C" {
     static resume_boot_kernel: u8;
     fn enter_boot_user(
@@ -178,6 +180,15 @@ fn poll_notification(index: usize, args: &[u64; 31]) -> Result<(), ErrorCode> {
         task.empty.fetch_add(1, Ordering::Relaxed);
         return Err(ErrorCode::TimedOut);
     }
+    // SAFETY: dest was checked in the active root before consuming the signal.
+    unsafe { write_wait_event(dest) };
+    task.deliveries.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+/// # Safety
+/// The active root must grant writable EL0 access to the full event buffer.
+unsafe fn write_wait_event(dest: usize) {
     // A zeroed wire buffer contains no implicit Rust struct padding or
     // supervisor memory. Only the notification kind and index are meaningful.
     let mut event = [0u8; size_of::<WaitEvent>()];
@@ -186,12 +197,22 @@ fn poll_notification(index: usize, args: &[u64; 31]) -> Result<(), ErrorCode> {
     // SAFETY: All destination pages were validated writable at EL0 before
     // consuming the event, with no intervening mapping or root changes.
     unsafe { core::ptr::copy_nonoverlapping(event.as_ptr(), dest as *mut u8, event.len()) };
-    task.deliveries.fetch_add(1, Ordering::Relaxed);
+}
+
+fn read_monotonic(output: u64) -> Result<(), ErrorCode> {
+    let output = user_buffer::<true>(output, size_of::<u64>()).ok_or(ErrorCode::BadMessage)?;
+    // SAFETY: The active user root grants an aligned, writable u64 and no
+    // other thread can change that mapping during the syscall.
+    unsafe { (output as *mut u64).write(super::boot_irq::monotonic_ns()) };
     Ok(())
 }
 
 fn user_timer_irq(frame: &mut UserFrame) {
     if !super::boot_irq::finish_timer_irq() {
+        return;
+    }
+    if notification_wait::ACTIVE_WAIT.load(Ordering::Relaxed) {
+        notification_wait::on_timer(frame);
         return;
     }
     assert_eq!(frame.spsr & 0xf, 0);
@@ -219,6 +240,10 @@ fn user_timer_irq(frame: &mut UserFrame) {
 }
 
 fn complete_boot_user(frame: &mut UserFrame, value: u64) {
+    if notification_wait::ACTIVE_WAIT.load(Ordering::Relaxed) {
+        notification_wait::on_exit(frame, value);
+        return;
+    }
     match RUN.load(Ordering::Relaxed) {
         B_RUNNING => {
             assert_eq!(ACTIVE.load(Ordering::Relaxed), 1);
@@ -268,7 +293,22 @@ extern "C" fn boot_el0_dispatch(frame: &mut UserFrame, irq: u64) {
     }
 
     let index = ACTIVE.load(Ordering::Relaxed);
-    frame.gpr[0] = match SyscallNumber::from(frame.gpr[8]) {
+    let number = SyscallNumber::from(frame.gpr[8]);
+    let notification_wait = notification_wait::ACTIVE_WAIT.load(Ordering::Relaxed);
+    if number == SyscallNumber::WaitAnyUntil && notification_wait {
+        if let Some(result) = notification_wait::wait(frame) {
+            frame.gpr[0] = result.map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64());
+        }
+        return;
+    }
+    frame.gpr[0] = match number {
+        SyscallNumber::Invoke if notification_wait => {
+            notification_wait::invoke(index, frame.gpr[0], frame.gpr[1])
+                .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64())
+        }
+        SyscallNumber::MonotonicTime => {
+            read_monotonic(frame.gpr[0]).map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64())
+        }
         SyscallNumber::Invoke => invoke_cap(index, frame.gpr[0], frame.gpr[1])
             .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64()),
         SyscallNumber::WaitAnyUntil => poll_notification(index, &frame.gpr)
@@ -404,4 +444,8 @@ fn run_preemption(image: &InitialImage, peer_mode: u64, expected_peer: u64) {
     assert_eq!(observed, status(PROCESS_EXITED, 0));
     assert_eq!(RUN.swap(IDLE, Ordering::Relaxed), COMPLETE);
     assert_eq!(ACTIVE.load(Ordering::Relaxed), usize::MAX);
+}
+
+pub(super) fn verify_wait_lifecycle(image: &InitialImage) {
+    notification_wait::verify(image);
 }

@@ -17,6 +17,35 @@ mod native {
     #[unsafe(no_mangle)]
     #[unsafe(link_section = ".text.entry")]
     extern "C" fn _start(mode: u64, signal: u64, read_only: u64) -> ! {
+        if mode == 5 {
+            blocking_wait(signal, read_only)
+        }
+        if mode == 6 {
+            exit(u64::from(
+                call(SyscallNumber::Invoke as u64, signal, CapOp::Signal as u64) != 0,
+            ))
+        }
+        if mode == 7 {
+            if call(SyscallNumber::DebugPutChar as u64, b'T'.into(), 0) != 0 {
+                exit(17)
+            }
+            loop {
+                core::hint::spin_loop()
+            }
+        }
+        if mode == 8 {
+            let denied = call(SyscallNumber::Invoke as u64, signal, CapOp::Revoke as u64)
+                == ErrorCode::CapRightsViolation as u64;
+            let revoked = call(
+                SyscallNumber::Invoke as u64,
+                read_only,
+                CapOp::Revoke as u64,
+            ) == ErrorCode::Ok as u64;
+            let stale = call(SyscallNumber::Invoke as u64, signal, CapOp::Signal as u64)
+                == ErrorCode::InvalidCap as u64;
+            exit(u64::from(!denied || !revoked || !stale))
+        }
+
         if mode == 3 {
             if !run_timed_loop(signal) {
                 exit(12)
@@ -123,6 +152,78 @@ mod native {
         exit(0)
     }
 
+    fn blocking_wait(source: u64, peer_mode: u64) -> ! {
+        let mut now = 0u64;
+        if call(
+            SyscallNumber::MonotonicTime as u64,
+            (&raw mut now) as u64,
+            0,
+        ) != 0
+        {
+            exit(18);
+        }
+        let duration = if peer_mode == 7 {
+            15_000_000
+        } else {
+            250_000_000
+        };
+        let Some(deadline) = now.checked_add(duration) else {
+            exit(19);
+        };
+        let list = (&raw const source) as u64;
+        let mut event = WaitEvent {
+            index: 42,
+            kind: 99,
+            ..WaitEvent::default()
+        };
+        let output = (&raw mut event) as u64;
+        let result = call_deadline(
+            SyscallNumber::WaitAnyUntil as u64,
+            list,
+            1,
+            output,
+            deadline,
+        );
+        match peer_mode {
+            6 => {
+                if result != 0
+                    || event.index != 0
+                    || event.kind != WAIT_NOTIFICATION
+                    || call_args(SyscallNumber::WaitAnyUntil as u64, list, 1, output)
+                        != ErrorCode::TimedOut as u64
+                {
+                    exit(20);
+                }
+            }
+            7 => {
+                if result != ErrorCode::TimedOut as u64
+                    || event.index != 42
+                    || event.kind != 99
+                    || call(
+                        SyscallNumber::MonotonicTime as u64,
+                        (&raw mut now) as u64,
+                        0,
+                    ) != 0
+                    || now < deadline
+                {
+                    exit(21);
+                }
+            }
+            8 => {
+                if result != ErrorCode::InvalidCap as u64
+                    || event.index != 42
+                    || event.kind != 99
+                    || call_args(SyscallNumber::WaitAnyUntil as u64, list, 1, output)
+                        != ErrorCode::InvalidCap as u64
+                {
+                    exit(22);
+                }
+            }
+            _ => exit(23),
+        }
+        exit(0)
+    }
+
     fn run_timed_loop(duration: u64) -> bool {
         let (observed, status): (u64, u64);
         const SENTINEL: u64 = 0x517a;
@@ -163,6 +264,10 @@ mod native {
     }
 
     fn call_args(number: u64, arg0: u64, arg1: u64, arg2: u64) -> u64 {
+        call_deadline(number, arg0, arg1, arg2, 0)
+    }
+
+    fn call_deadline(number: u64, arg0: u64, arg1: u64, arg2: u64, deadline: u64) -> u64 {
         let result: u64;
         // SAFETY: The native EL0 ABI passes scalar arguments in x0..x5 and
         // the operation in x8. The optional polling arguments point to
@@ -176,7 +281,7 @@ mod native {
                 in("x2") arg2,
                 in("x3") 0u64,
                 in("x4") 0u64,
-                in("x5") 0u64,
+                in("x5") deadline,
                 options(nostack),
             );
         }

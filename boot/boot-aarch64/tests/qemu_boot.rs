@@ -109,6 +109,9 @@ fn run_guest(qemu: &OsStr, target_dir: &Path, target: &str, package: &Path, cpus
         "ruzt-aarch64: native ELF synchronous fault contained in EL1",
         "\nAB\nruzt-aarch64: EL0 timer preempted one ELF, ran its peer, and restored the saved task",
         "\nA\nruzt-aarch64: preempted ELF resumed after its peer faulted",
+        "ruzt-aarch64: blocking notification signal woke A and delivered one event",
+        "\nT\nruzt-aarch64: blocking notification timer IRQ woke A while B ran; output unchanged",
+        "ruzt-aarch64: blocking notification revocation woke A with InvalidCap; output unchanged",
         if cpus == "2" {
             "ruzt-aarch64: PSCI secondary online, exchanged GICv3 IPIs and powered off"
         } else {

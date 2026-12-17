@@ -41,12 +41,19 @@ preserves each fixture's own write at the common virtual address. The
 fixtures use `SVC #0` (`x8` number, `x0` result), verify an unknown syscall
 returns `NotImplemented`, and return to EL1 from both exit and a separate EL0
 breakpoint. Notification polling uses the same one-bit pending state and
-rights checks as x86-64. The ARM path supports only a one-source
-`WaitAnyUntil` with deadline zero and no capability receive window. It
-validates both user buffers before consuming the event, returns a freshly
-encoded native `WaitEvent`, and reports an empty event as `TimedOut`. Two
-signals coalesce into one event; the previously granted slots are not live
-after task exit.
+rights checks as x86-64. The ARM path supports one-source `WaitAnyUntil`
+without a capability receive window. It validates both user buffers before
+consuming an event, fully initializes the returned native `WaitEvent`, and
+reports an empty zero-deadline poll as `TimedOut`. Two signals coalesce into
+one event; the previously granted slots are not live after task exit.
+
+A separate bounded trial permits one blocked waiter with an absolute
+monotonic deadline. The distinct peer root can signal through a seeded
+write grant, keep running until a virtual-timer IRQ wakes the sleeper, or
+revoke both derived grants through the seeded parent. Success writes one
+event after revalidation in the waiter's root; timeout and revocation
+leave the output untouched and report `TimedOut` or `InvalidCap`. This
+does not implement general ARM wait queues or arbitrary CNode revocation.
 
 The virtual timer also interrupts a CPU-bound ELF in EL0, saves its frame,
 switches to its peer's root, and restores the interrupted task. The fixture
@@ -65,7 +72,7 @@ No scheduler work or TLB shootdown runs on the secondary.
 
 This is a two-task preemption proof on the boot CPU using static tables and
 an early RAM carve, not the shared reclaiming allocator or process scheduler. General process creation/reclamation,
-blocking notification waits, endpoint rendezvous, relocations, TLS, and
+general blocking wait queues, endpoint rendezvous, relocations, TLS, and
 SPI routing are not implemented on AArch64. PSCI powers off the guest cleanly.
 
 ## Verify

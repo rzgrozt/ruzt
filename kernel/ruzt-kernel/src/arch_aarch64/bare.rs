@@ -372,6 +372,7 @@ pub(super) fn boot_entry() -> ! {
     );
     super::boot_user::verify_el0(&image);
     super::boot_user::verify_preemption(&image);
+    super::boot_user::verify_wait_lifecycle(&image);
     if super::boot_smp::verify_secondary(&platform) {
         let _ = writeln!(
             Serial,
