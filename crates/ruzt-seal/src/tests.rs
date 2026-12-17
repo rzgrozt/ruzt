@@ -244,3 +244,66 @@ fn no_entropy_provider_means_no_provisioning() {
         Some(Error::Entropy)
     );
 }
+
+#[test]
+fn interrupted_three_level_publication_never_opens_a_mixed_generation() {
+    // Memory-only protocol composition fixture, not a disk flush or real TPM test.
+    // The trusted anchor commits to a root tag; each verified parent supplies the
+    // exact tag for its child. Retrying at the SAME generation is intentional.
+    #[derive(Clone, Copy)]
+    struct Tree {
+        root: [u8; 16],
+        catalog: [u8; 16],
+        data: [u8; 16],
+    }
+    let master = MasterKey::generate(&mut OsRng).unwrap();
+    let (file, _) = master.create_file_key(nonzero(7), &mut OsRng).unwrap();
+    let at = position(13, 0);
+    let write = |mut data: [u8; 16]| {
+        let mut catalog = file.seal_chunk(at, &mut data).unwrap();
+        let mut root = master
+            .seal_metadata(Metadata::Catalog, at, &mut catalog)
+            .unwrap();
+        let anchor = master
+            .seal_metadata(Metadata::Checkpoint, at, &mut root)
+            .unwrap();
+        (
+            Tree {
+                root,
+                catalog,
+                data,
+            },
+            anchor,
+        )
+    };
+    let read = |mut tree: Tree, anchor| {
+        master.open_metadata(Metadata::Checkpoint, at, &anchor, &mut tree.root)?;
+        master.open_metadata(Metadata::Catalog, at, &tree.root, &mut tree.catalog)?;
+        file.open_chunk(at, &tree.catalog, &mut tree.data)?;
+        Ok::<_, Error>(tree.data)
+    };
+    let (old, old_anchor) = write(*b"public fixture A");
+    let (new, new_anchor) = write(*b"public fixture B");
+    for mask in 0..16 {
+        let tree = Tree {
+            root: if mask & 1 == 0 { old.root } else { new.root },
+            catalog: if mask & 2 == 0 {
+                old.catalog
+            } else {
+                new.catalog
+            },
+            data: if mask & 4 == 0 { old.data } else { new.data },
+        };
+        let anchor = if mask & 8 == 0 {
+            old_anchor
+        } else {
+            new_anchor
+        };
+        let expected = match mask {
+            0 => Ok(*b"public fixture A"),
+            15 => Ok(*b"public fixture B"),
+            _ => Err(Error::Authentication),
+        };
+        assert_eq!(read(tree, anchor), expected, "torn set {mask}");
+    }
+}
