@@ -4,7 +4,7 @@ Ruzt is an experimental, privacy-first operating system built around a Rust micr
 
 ## Development status
 
-The x86_64 kernel contains early boot code, serial diagnostics, interrupt handling, memory management, and a scheduler. The kernel boots `rootsrv`, which launches `consoled` in a separate ring-3 address space through an executable capability from the boot archive. The child receives four explicit startup grants for IPC and UART access. `rootsrv` transfers its greeting through a read-only shared frame, and `consoled` acknowledges it on a separate reply endpoint. A separate [AArch64 bootstrap](docs/aarch64.md) verifies early EL1 startup on QEMU virt. The shared kernel and services are still x86-64 only.
+The x86_64 kernel contains early boot code, serial diagnostics, interrupt handling, memory management, and a scheduler. The kernel boots `rootsrv`, which launches `consoled` in a separate ring-3 address space through an executable capability from the boot archive. The child receives four explicit startup grants for IPC and UART access. `rootsrv` transfers its greeting through a read-only shared frame, and `consoled` acknowledges it on a separate reply endpoint. The kernel also has an [AArch64 QEMU virt backend](docs/aarch64.md) for EL1 startup and a bounded native EL0 fixture. The shared scheduler, capability services and drivers remain x86-64 only.
 
 The root server can resolve named executables through its boot-program catalog capability. Issued program capabilities derive from that authority and can be delegated and revoked. Lookup accepts bounded single-component names from the immutable boot archive. The console launch exercises this interface, and QEMU fixtures check missing names, occupied destinations, invalid authority and revocation.
 

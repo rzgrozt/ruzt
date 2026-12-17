@@ -1,6 +1,6 @@
 //! Single-CPU GICv3 bring-up and architectural virtual timer. These helpers
 //! do not route SPIs, enable user interrupts, or implement scheduler policy.
-use crate::fdt::Platform;
+use super::fdt::Platform;
 use core::arch::asm;
 use core::sync::atomic::{AtomicU32, Ordering};
 

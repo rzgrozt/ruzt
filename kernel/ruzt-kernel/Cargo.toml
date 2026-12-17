@@ -4,21 +4,25 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+ruzt-hal = { path = "../../hal/ruzt-hal", optional = true }
+ruzt-cap = { path = "../../crates/ruzt-cap" }
+ruzt-abi = { path = "../../crates/ruzt-abi" }
+ruzt-elf = { path = "../../crates/ruzt-elf" }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
 volatile = "0.4.6"
 spin = { version = "0.9.8", default-features = false, features = ["lazy", "mutex", "once", "spin_mutex"] }
 x86_64 = "0.15.4"
 uart_16550 = "0.3.2"
 bootloader_api = "0.11.15"
 linked_list_allocator = "0.10.6"
-ruzt-hal = { path = "../../hal/ruzt-hal", optional = true }
 ruzt-hal-x86_64 = { path = "../../hal/ruzt-hal-x86_64", optional = true }
-ruzt-hal-aarch64 = { path = "../../hal/ruzt-hal-aarch64", optional = true }
-ruzt-cap = { path = "../../crates/ruzt-cap" }
-ruzt-abi = { path = "../../crates/ruzt-abi" }
 sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"], optional = true }
 zeroize = { version = "1.9", default-features = false }
-ruzt-elf = { path = "../../crates/ruzt-elf" }
 noto-sans-mono-bitmap = { version = "0.3.2", default-features = false, features = ["regular", "bold", "size_16", "size_20", "size_32", "unicode-basic-latin"] }
+
+[target.'cfg(all(target_arch = "aarch64", target_os = "none"))'.dependencies]
+ruzt-hal-aarch64 = { path = "../../hal/ruzt-hal-aarch64", optional = true }
 
 [features]
 default = ["arch-x86_64"]
@@ -40,6 +44,7 @@ arch-aarch64 = ["ruzt-hal", "ruzt-hal-aarch64"]
 [[bin]]
 name = "ruzt-kernel"
 path = "src/main.rs"
+required-features = ["arch-x86_64"]
 # The boot entry point is exercised as a bare-metal image in QEMU.
 # A host test harness would link std against the kernel allocation handler.
 test = false

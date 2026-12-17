@@ -1,8 +1,10 @@
 # Native AArch64 kernel bring-up
 
-The supported AArch64 milestone is a **single-CPU QEMU virt EL1 bootstrap**.
-It is not a port of the shared scheduler, ELF process loader or capability
-services. The maintained kernel for those remains x86-64. The fixed test
+The maintained kernel has a **single-CPU AArch64 QEMU virt backend**.
+The firmware entry executable installs the initial assembly state and calls
+the `ruzt-kernel` library's AArch64 entry. This is not a port of the shared
+scheduler, general ELF process loader or capability services. Those remain
+x86-64-only. The fixed test
 platform is `cortex-a57`, one CPU, 128 MiB, GICv3, and nonsecure `virt` with
 virtualization disabled. It loads a static ELF, not a Linux kernel Image or
 a UEFI program. The QEMU ELF layout places the FDT at the start of RAM;
@@ -50,8 +52,10 @@ SPI routing are not implemented. PSCI powers off the guest cleanly.
 With the pinned toolchain, GNU `timeout`, and QEMU's AArch64 system emulator:
 
 ```sh
+cargo check --locked -p ruzt-kernel --lib --no-default-features --features arch-aarch64 --target aarch64-unknown-none-softfloat
 cargo build --locked -p boot-aarch64 -p aarch64-probe --target aarch64-unknown-none-softfloat
 cargo test --locked -p boot-aarch64 --test qemu_boot -- --ignored --nocapture
+cargo test --locked -p ruzt-kernel --lib aarch64::
 ```
 
 Set `QEMU_SYSTEM_AARCH64` to an absolute emulator path if it is not on
@@ -64,10 +68,9 @@ A host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
 ## Next kernel checkpoints
 
 1. Separate architecture-neutral capability/IPC code from x86-specific
-   layout, boot, interrupt and switching code. Give the ARM bootstrap an
-   architecture-specific entry in the maintained kernel rather than duplicating
-   the kernel. Extend the checked FDT discovery to normalize reserved regions,
-   reserve the loaded artifact and establish allocator-backed mappings.
+   layout, interrupt and switching code. With the architecture-selected kernel
+   entry already in place, extend checked FDT discovery to normalize reserved
+   regions and establish allocator-backed mappings.
 2. Promote the verified single-CPU timer, GICv3 IRQ path, and EL0 exception
    mechanism into reusable HAL components. Generalize context ownership,
    SPI routing and preemptive scheduling without relying on the smoke's
@@ -87,13 +90,15 @@ Reference: [QEMU Arm virt platform and boot memory contract](https://www.qemu.or
 
 ## Shared-kernel split and regression gates
 
-Keep a single capability/IPC/process implementation. Do not enable the
-existing AArch64 mapper, IRQ or timer trait stubs by selecting an architecture
-feature: the tested bootstrap uses explicit, narrower primitives.
+Keep a single capability/IPC/process implementation. The maintained library
+target-selects its architecture backend; the existing x86 UEFI/BIOS binary
+continues to use its x86 entry. Do not enable the existing AArch64 mapper, IRQ
+or timer trait stubs by selecting an architecture feature: the tested backend
+uses explicit, narrower primitives.
 
 | Existing coupling | Next architecture-neutral boundary | Before moving on |
 | --- | --- | --- |
-| `kernel/ruzt-kernel/src/main.rs` consumes the x86 bootloader API; `lib.rs` brings in ACPI, APIC, VT-d and x86 PTI unconditionally. | Keep firmware entry separate. Layer a target-selected kernel architecture module over shared boot info and a validated memory-map/physical-reservation handoff. The x86 adapter keeps its current entry and protection policy. | Same x86 BIOS/UEFI checks; real ARM QEMU entry links against the maintained kernel library, not just the bootstrap. |
+| The x86 entry consumes its bootloader API; AArch64 currently uses a bounded QEMU FDT handoff. | Keep both firmware entries separate over the target-selected kernel library. Next normalize physical-reservation and memory-map inputs for the shared allocator. | Same x86 BIOS/UEFI checks and real ARM QEMU entry; exercise reserved-region exclusion before using the allocator. |
 | `transaction.rs`, `sched/mod.rs`, and `ipc/wait.rs` call x86 interrupt masking, per-CPU lookup, stack/context switch and PIT time directly. The queue selection and IPC packets themselves are CPU-independent. | Pass a logical CPU ID and time into common queue, timeout and IPC lifecycle code. At the architecture edge own the interrupt guard, hardware context, timer and new-stack completion callback. Preserve the invariant that no scheduler lock is released before the outgoing context is saved. | Existing queue and timeout tests, x86 preemption and SMP/KVM tests; ARM independent blocked/runnable/retired threads with actual timer preemption. |
 | `cap/object.rs`, `process/*` and `syscall/user_mem.rs` directly depend on x86 mapper types and PCI/IRQ teardown. | Share object lifetimes, badges, slot rights and process state. Put frame map/unmap/copy/validate operations behind a process-memory interface with backend-owned root handles. Keep architecture-specific DMA/IRQ teardown behind device capability hooks; unsupported device kinds must fail before publishing authority. | ARM per-process roots, user/kernel permissions, allocator reclamation and blocking copy validation; existing x86 IPC transfers, revocation and remapping still pass. |
 | `elf.rs` selects x86 machine type, relocations and CET notes. The stock runtime emits `int 0x80`. | Share bounded segment and stack validation and keep machine type, relocation rules and hardening-note policy architecture-specific. Add an AArch64 runtime SVC adapter for the same `SyscallArgs` semantics, not a Linux ABI. | Two separately loaded ARM EL0 processes exchange a scoped native IPC notification and frame, unprivileged faults are reaped, forged grants are rejected. |

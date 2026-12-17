@@ -1,13 +1,11 @@
 //! Minimal EL1 state and identity mappings for the QEMU virt bootstrap only.
-use crate::boot_image::{InitialImage, Page, APP_MIN, STACK, STACK_PHYS_OFFSET, TASK_PHYS};
+use super::boot_image::{InitialImage, Page, APP_MIN, STACK, STACK_PHYS_OFFSET, TASK_PHYS};
 use core::{
-    arch::{asm, global_asm},
+    arch::asm,
     fmt::{self, Write},
 };
 use ruzt_hal::io::Console;
 use ruzt_hal_aarch64::console::Pl011Uart;
-
-global_asm!(include_str!("entry.S"));
 
 const RAM: usize = 0x4000_0000;
 const UART: usize = 0x0900_0000;
@@ -91,7 +89,7 @@ unsafe fn entry(table: *mut Table, index: usize, descriptor: u64) {
     unsafe { table.cast::<u64>().add(index).write(descriptor) };
 }
 
-fn enable_identity_map(platform: &crate::fdt::Platform, image: &InitialImage) {
+fn enable_identity_map(platform: &super::fdt::Platform, image: &InitialImage) {
     let text = (&raw const __text_start).addr();
     let ro = (&raw const __ro_start).addr();
     let rw = (&raw const __rw_start).addr();
@@ -99,7 +97,7 @@ fn enable_identity_map(platform: &crate::fdt::Platform, image: &InitialImage) {
     assert!(RAM <= text && text < ro && ro <= rw && rw < end && end <= APP_MIN);
     const { assert!(STACK.end <= RAM + 0x20_0000) };
     let (l2_device, l3_uart) = (&raw mut L2_DEVICE, &raw mut L3_UART);
-    let gic_frames = crate::boot_irq::frames(platform);
+    let gic_frames = super::boot_irq::frames(platform);
     let gic_block = gic_frames[0] >> 21;
     // This bootstrap supports the QEMU virt distributor and redistributor
     // pages within one 2 MiB device block; map only their register pages.
@@ -274,7 +272,7 @@ fn check_early_map(image: &InitialImage) {
     assert!(!mapped::<false, true>(STACK.start - PAGE));
 }
 
-fn discover_platform() -> crate::fdt::Platform {
+fn discover_platform() -> super::fdt::Platform {
     let image_start = (&raw const __text_start).addr();
     let image_end = (&raw const __image_end).addr();
     assert_eq!(image_start, RAM + 0x10_0000);
@@ -282,7 +280,7 @@ fn discover_platform() -> crate::fdt::Platform {
     // The linker reserves all RAM before this EL1 artifact, and the fixture
     // requires at least 128 MiB. The parser bounds every read by this window.
     let fdt = unsafe { core::slice::from_raw_parts(RAM as *const u8, image_start - RAM) };
-    let platform = crate::fdt::discover(fdt).expect("invalid or unsupported QEMU virt FDT");
+    let platform = super::fdt::discover(fdt).expect("invalid or unsupported QEMU virt FDT");
     assert_eq!(platform.ram.start, RAM as u64);
     assert!(platform.ram.end >= image_end as u64);
     assert_eq!(platform.uart.start, UART as u64);
@@ -290,8 +288,7 @@ fn discover_platform() -> crate::fdt::Platform {
     platform
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_entry() -> ! {
+pub(super) fn boot_entry() -> ! {
     init_uart();
     let _ = writeln!(Serial, "ruzt-aarch64: entered EL1 on QEMU virt");
     let platform = discover_platform();
@@ -323,17 +320,17 @@ extern "C" fn rust_entry() -> ! {
         Serial,
         "ruzt-aarch64: synchronous exception returned to EL1"
     );
-    crate::boot_irq::verify_timer(&platform);
+    super::boot_irq::verify_timer(&platform);
     let _ = writeln!(
         Serial,
         "ruzt-aarch64: GICv3 delivered and rearmed the virtual timer twice"
     );
-    crate::boot_context::verify_two_stacks();
+    super::boot_context::verify_two_stacks();
     let _ = writeln!(
         Serial,
         "ruzt-aarch64: two EL1 stacks resumed both continuations"
     );
-    crate::boot_user::verify_el0(&image);
+    super::boot_user::verify_el0(&image);
     let _ = writeln!(Serial, "ruzt-aarch64: bootstrap complete");
     // SAFETY: QEMU virt (nonsecure, virtualization=off) offers the PSCI
     // HVC conduit to its EL1 guest. SYSTEM_OFF takes no pointer arguments.
@@ -350,8 +347,7 @@ extern "C" fn unexpected_exception(syndrome: u64, pc: u64, address: u64) -> ! {
     halt()
 }
 
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+pub(super) fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     let _ = writeln!(Serial, "ruzt-aarch64: {info}");
     halt()
 }

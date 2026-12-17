@@ -2,46 +2,85 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![cfg_attr(not(test), feature(alloc_error_handler))]
-#![feature(allocator_api)]
+#![cfg_attr(all(target_arch = "x86_64", not(test)), feature(alloc_error_handler))]
+#![cfg_attr(target_arch = "x86_64", feature(allocator_api))]
 
 
-//! Ruzt microkernel — Phase 2.
+//! Ruzt microkernel.
 
+#[cfg(all(target_arch = "x86_64", not(feature = "arch-x86_64")))]
+compile_error!("the x86-64 Ruzt kernel requires arch-x86_64");
+#[cfg(all(target_arch = "aarch64", target_os = "none", not(feature = "arch-aarch64")))]
+compile_error!("the AArch64 Ruzt kernel requires arch-aarch64");
+#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_os = "none"))))]
+compile_error!("no Ruzt kernel backend for this target");
+
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "none", feature = "arch-aarch64")))]
+#[allow(unsafe_code, reason = "the ARM architecture backend owns its register and memory interfaces")]
+#[path = "arch_aarch64/mod.rs"]
+pub mod aarch64;
+
+#[cfg(target_arch = "x86_64")]
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+#[cfg(target_arch = "x86_64")]
 mod boot_screen;
+#[cfg(target_arch = "x86_64")]
 pub mod cet;
+#[cfg(target_arch = "x86_64")]
 mod acpi;
+#[cfg(target_arch = "x86_64")]
 mod apic;
+#[cfg(target_arch = "x86_64")]
 mod iommu;
+#[cfg(target_arch = "x86_64")]
 mod irq;
+#[cfg(target_arch = "x86_64")]
 mod pci;
+#[cfg(target_arch = "x86_64")]
 mod smp;
+#[cfg(target_arch = "x86_64")]
 mod transaction;
 #[cfg(feature = "qemu-tpm-test")]
+#[cfg(target_arch = "x86_64")]
 mod tpm_fixture;
 #[cfg(feature = "platform-tpm")]
+#[cfg(target_arch = "x86_64")]
 mod platform_tpm;
+#[cfg(target_arch = "x86_64")]
 mod pti;
+#[cfg(target_arch = "x86_64")]
 pub mod serial;
+#[cfg(target_arch = "x86_64")]
 pub mod vga;
+#[cfg(target_arch = "x86_64")]
 pub mod exceptions;
+#[cfg(target_arch = "x86_64")]
 pub mod mm;
+#[cfg(target_arch = "x86_64")]
 pub mod sched;
+#[cfg(target_arch = "x86_64")]
 pub mod keyboard;
+#[cfg(target_arch = "x86_64")]
 pub mod cap;
+#[cfg(target_arch = "x86_64")]
 pub mod syscall;
+#[cfg(target_arch = "x86_64")]
 pub mod ipc;
+#[cfg(target_arch = "x86_64")]
 pub mod elf;
+#[cfg(target_arch = "x86_64")]
 pub mod process;
 
+#[cfg(target_arch = "x86_64")]
 use ruzt_hal::boot::BootInfo;
+#[cfg(target_arch = "x86_64")]
 use ruzt_hal::cpu::CpuOps;
 
 #[cfg(test)]
+#[cfg(target_arch = "x86_64")]
 fn isolated_kernel_state() -> spin::MutexGuard<'static, ()> {
     static TEST_STATE: spin::Mutex<()> = spin::Mutex::new(());
     let guard = TEST_STATE.lock();
@@ -56,6 +95,7 @@ fn isolated_kernel_state() -> spin::MutexGuard<'static, ()> {
 /// Called exactly once from the boot entry point, before any concurrent
 /// code exists. Serial/VGA globals are uninitialised at this point and
 /// this is the sole initialiser.
+#[cfg(target_arch = "x86_64")]
 pub fn main(boot_info: &'static mut BootInfo) -> ! {
     serial::SERIAL1.lock().init();
 
@@ -200,6 +240,7 @@ pub fn main(boot_info: &'static mut BootInfo) -> ! {
     idle_loop();
 }
 
+#[cfg(target_arch = "x86_64")]
 fn idle_loop() -> ! {
     loop {
         let mut guard = ruzt_hal_x86_64::cpu::X86_64Cpu::disable_interrupts();
@@ -214,6 +255,7 @@ fn idle_loop() -> ! {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 fn thread_a() -> ! {
     ruzt_hal_x86_64::cpu::X86_64Cpu::enable_interrupts();
     for _ in 0..3 {
@@ -229,6 +271,7 @@ fn thread_a() -> ! {
     sched::retire_current_worker();
 }
 
+#[cfg(target_arch = "x86_64")]
 fn thread_b() -> ! {
     ruzt_hal_x86_64::cpu::X86_64Cpu::enable_interrupts();
     for _ in 0..3 {
@@ -245,6 +288,7 @@ fn thread_b() -> ! {
 }
 
 /// Initialise the IPC self-test endpoint and CSpace.
+#[cfg(target_arch = "x86_64")]
 fn ipc_test_init() {
     let mut guard = crate::cap::cspace::kernel_cspace();
     let cspace = guard.as_mut().expect("kernel cspace not initialised");
@@ -260,10 +304,12 @@ fn ipc_test_init() {
     serial_println!("ipc_test_init: endpoint inserted at cptr 0");
 }
 
+#[cfg(target_arch = "x86_64")]
 const KERNEL_IPC_PROBE: &[u8] = b"Hello, IPC!";
 
 /// IPC self-test sender thread.
 #[allow(unsafe_code)]
+#[cfg(target_arch = "x86_64")]
 fn ipc_test_sender() -> ! {
     ruzt_hal_x86_64::cpu::X86_64Cpu::enable_interrupts();
     let msg = ruzt_abi::IpcMessage {
@@ -319,6 +365,7 @@ fn ipc_test_sender() -> ! {
 
 /// IPC self-test receiver thread.
 #[allow(unsafe_code)]
+#[cfg(target_arch = "x86_64")]
 fn ipc_test_receiver() -> ! {
     ruzt_hal_x86_64::cpu::X86_64Cpu::enable_interrupts();
     let mut buf = [0u8; 56];
@@ -355,6 +402,7 @@ fn ipc_test_receiver() -> ! {
 }
 
 #[allow(unsafe_code)]
+#[cfg(target_arch = "x86_64")]
 fn keyboard_echo() -> ! {
     ruzt_hal_x86_64::cpu::X86_64Cpu::enable_interrupts();
     serial_println!("keyboard_echo task running");

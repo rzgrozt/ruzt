@@ -325,6 +325,7 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec::Vec;
 
     fn integer(bytes: &mut Vec<u8>, word: u32) {
         bytes.extend(word.to_be_bytes());

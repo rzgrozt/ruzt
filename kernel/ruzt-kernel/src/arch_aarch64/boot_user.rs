@@ -1,7 +1,7 @@
 //! Initial staged ELF task and its narrowly scoped native EL0 ABI exercise.
 //! This is not general process creation, scheduling, or an IPC object table.
-use crate::bare::{select_task, Serial};
-use crate::boot_image::{InitialImage, STACK};
+use super::bare::{select_task, Serial};
+use super::boot_image::{InitialImage, STACK};
 use core::{
     arch::global_asm,
     fmt::Write,

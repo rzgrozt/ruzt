@@ -57,7 +57,7 @@ impl InitialImage {
     }
 
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-    pub(super) fn stage(ram: crate::fdt::Region) -> Result<Self, ErrorCode> {
+    pub(super) fn stage(ram: super::fdt::Region) -> Result<Self, ErrorCode> {
         if ram.start > APP_MIN as u64 || ram.end < (STAGED_AT + STAGED_BYTES) as u64 {
             return Err(ErrorCode::NoMemory);
         }
