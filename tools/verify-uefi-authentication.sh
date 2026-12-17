@@ -110,7 +110,7 @@ for case, image, store, expected in [
     ("altered-kernel", "altered-kernel.img", directory / "secure.fd", firmware_refusal),
     ("unenrolled", "signed.img", directory / "unenrolled.fd", (b"Ruzt: Secure Boot required",)),
 ]:
-    nvram = directory / f"{case}.fd"
+    nvram = directory / f"{case}-vars.fd"
     shutil.copyfile(store, nvram)
     serial = directory / f"{case}.serial"
     stderr = directory / f"{case}.stderr"
