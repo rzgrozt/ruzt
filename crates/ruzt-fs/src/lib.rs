@@ -12,6 +12,7 @@ pub mod catalog;
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
+use zeroize::Zeroizing;
 
 #[cfg(test)]
 mod tests;
@@ -164,8 +165,12 @@ impl Default for Limits {
     }
 }
 
+/// Scratch/committed payloads are replaced rather than reallocated in place;
+/// freeing an aborted, shrunk, rejected or deleted record wipes its buffer.
+type Payload = Zeroizing<Vec<u8>>;
+
 enum Data {
-    File(Vec<u8>),
+    File(Payload),
     Folder,
 }
 struct Object {
@@ -179,7 +184,7 @@ struct PendingEdit {
     id: u64,
     file: ObjectId,
     base: u64,
-    data: Vec<u8>,
+    data: Payload,
 }
 
 impl Object {
@@ -350,7 +355,7 @@ impl MemoryStore {
             name,
             version: 1,
             data: match kind {
-                Kind::File => Data::File(Vec::new()),
+                Kind::File => Data::File(Zeroizing::new(Vec::new())),
                 Kind::Folder => Data::Folder,
             },
         });
@@ -539,11 +544,11 @@ impl MemoryStore {
     }
 }
 
-fn copy_bytes(source: &[u8], bytes: usize) -> Result<Vec<u8>, Error> {
+fn copy_bytes(source: &[u8], bytes: usize) -> Result<Payload, Error> {
     let mut copy = Vec::new();
     copy.try_reserve_exact(bytes).map_err(|_| Error::NoMemory)?;
     copy.resize(bytes, 0);
     let count = source.len().min(bytes);
     copy[..count].copy_from_slice(&source[..count]);
-    Ok(copy)
+    Ok(Zeroizing::new(copy))
 }

@@ -7,6 +7,7 @@ edition = "2021"
 qemu-test = []
 dev-volume = ["dep:ruzt-volume"]
 qemu-volume-test = ["dev-volume"]
+qemu-sealed-volume-test = ["qemu-volume-test", "ruzt-volume/fixture-anchor", "dep:ruzt-seal", "dep:zeroize"]
 qemu-remount-test = ["qemu-volume-test"]
 
 [dependencies]
@@ -16,3 +17,5 @@ ruzt-runtime = { path = "../../crates/ruzt-runtime" }
 ruzt-fs = { path = "../../crates/ruzt-fs" }
 ruzt-fs-protocol = { path = "../../crates/ruzt-fs-protocol" }
 ruzt-volume = { path = "../../crates/ruzt-volume", optional = true }
+ruzt-seal = { path = "../../crates/ruzt-seal", optional = true }
+zeroize = { version = "1.9", default-features = false, optional = true }

@@ -146,8 +146,12 @@ dependencies = [
  "bootloader",
  "bootloader-boot-config",
  "libc",
+ "rand_core 0.9.5",
  "ruzt-image",
+ "ruzt-seal",
+ "ruzt-volume",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -402,7 +406,9 @@ dependencies = [
  "ruzt-fs-protocol",
  "ruzt-ipc",
  "ruzt-runtime",
+ "ruzt-seal",
  "ruzt-volume",
+ "zeroize",
 ]
 
 [[package]]
@@ -795,6 +801,9 @@ dependencies = [
 [[package]]
 name = "ruzt-fs"
 version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "ruzt-fs-client"
@@ -891,6 +900,7 @@ dependencies = [
  "aes",
  "aes-siv",
  "argon2",
+ "blake2",
  "cmac",
  "rand_core 0.9.5",
  "zeroize",
@@ -919,8 +929,11 @@ dependencies = [
 name = "ruzt-volume"
 version = "0.1.0"
 dependencies = [
+ "rand_core 0.9.5",
  "ruzt-fs",
+ "ruzt-seal",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]

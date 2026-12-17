@@ -36,3 +36,9 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+# In unoptimized x86 bare metal, BLAKE2's array expansion alone consumes
+# roughly 78 KiB of the 128 KiB user stack. Keep the crypto dependency
+# optimized in development as in release; do not enlarge all guest stacks.
+[profile.dev.package.blake2]
+opt-level = 2
