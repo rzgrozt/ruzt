@@ -21,6 +21,8 @@ mod irq;
 mod pci;
 mod smp;
 mod transaction;
+#[cfg(feature = "qemu-tpm-test")]
+mod tpm_fixture;
 mod pti;
 pub mod serial;
 pub mod vga;
@@ -133,6 +135,8 @@ pub fn main(boot_info: &'static mut BootInfo) -> ! {
     mm::heap::smoke_test();
 
     apic::init(boot_info);
+    #[cfg(feature = "qemu-tpm-test")]
+    tpm_fixture::verify(boot_info);
     smp::start(startup);
     smp::install_remote_operations();
     #[cfg(feature = "qemu-smp-test")]

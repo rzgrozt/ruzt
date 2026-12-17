@@ -15,6 +15,7 @@ ruzt-hal-x86_64 = { path = "../../hal/ruzt-hal-x86_64", optional = true }
 ruzt-hal-aarch64 = { path = "../../hal/ruzt-hal-aarch64", optional = true }
 ruzt-cap = { path = "../../crates/ruzt-cap" }
 ruzt-abi = { path = "../../crates/ruzt-abi" }
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"], optional = true }
 zeroize = { version = "1.9", default-features = false }
 noto-sans-mono-bitmap = { version = "0.3.2", default-features = false, features = ["regular", "bold", "size_16", "size_20", "size_32", "unicode-basic-latin"] }
 
@@ -26,6 +27,7 @@ qemu-vtd-test = []
 qemu-hardening-test = ["ruzt-hal-x86_64/qemu-hardening-test"]
 qemu-double-fault-test = []
 qemu-smp-test = ["ruzt-hal-x86_64/qemu-smp-test"]
+qemu-tpm-test = ["dep:sha2"]
 qemu-kaslr-test = ["uefi-kaslr"]
 uefi-kaslr = []
 unlock-memory = []

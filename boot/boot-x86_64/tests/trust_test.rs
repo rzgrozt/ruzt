@@ -167,3 +167,62 @@ fn q35_entropy_source_and_disabled_cpuid_fail_closed() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires swtpm and an installed OVMF firmware image"]
+fn q35_swtpm_firmware_and_guest_extend_actual_pcr() {
+    let _serial = SERIAL_RUN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = tempfile::tempdir().expect("create swtpm fixture directory");
+    let stage = build(scratch.path(), "qemu-tpm-test");
+    let marker = "TPM fixture: GetRandom and measured initrd PCR9 verified";
+    for uefi in [false, true] {
+        let disk = image(scratch.path(), &stage, uefi);
+        let isolated = tempfile::tempdir().expect("create separate TPM state");
+        let state = isolated.path().join("state");
+        fs::create_dir(&state).expect("create initial TPM state");
+        let socket = isolated.path().join("ctrl");
+        let mut tpm = Guest(
+            Command::new("swtpm")
+                .args([
+                    "socket",
+                    "--tpm2",
+                    "--tpmstate",
+                    &format!("dir={}", state.display()),
+                    "--ctrl",
+                    &format!("type=unixio,path={}", socket.display()),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .expect("start private swtpm socket"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !socket.exists() {
+            assert!(
+                Instant::now() < deadline && tpm.0.try_wait().expect("check swtpm child").is_none(),
+                "private swtpm endpoint did not become ready"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let serial = run(
+            &disk,
+            "max",
+            uefi,
+            &[
+                "-chardev",
+                &format!("socket,id=tpmsock,path={}", socket.display()),
+                "-tpmdev",
+                "emulator,id=tpm0,chardev=tpmsock",
+                "-device",
+                "tpm-tis,tpmdev=tpm0",
+            ],
+            marker,
+        );
+        assert!(
+            serial.contains(marker),
+            "UEFI={uefi} missing TPM marker:\n{serial}"
+        );
+    }
+}

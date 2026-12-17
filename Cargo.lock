@@ -878,6 +878,7 @@ dependencies = [
  "ruzt-hal",
  "ruzt-hal-aarch64",
  "ruzt-hal-x86_64",
+ "sha2",
  "spin",
  "uart_16550",
  "volatile",
