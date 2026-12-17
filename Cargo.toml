@@ -15,6 +15,7 @@ members = [
     "crates/ruzt-fs",
     "crates/ruzt-volume",
     "crates/ruzt-seal",
+    "crates/ruzt-sealed-checkpoint",
     "tools/ruzt-image",
     "crates/ruzt-fs-protocol",
     "crates/ruzt-fs-client",

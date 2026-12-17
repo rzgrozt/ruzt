@@ -884,6 +884,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruzt-sealed-checkpoint"
+version = "0.1.0"
+dependencies = [
+ "rand_core 0.9.5",
+ "ruzt-fs",
+ "ruzt-seal",
+ "ruzt-volume",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "ruzt-virtio"
 version = "0.1.0"
 dependencies = [
