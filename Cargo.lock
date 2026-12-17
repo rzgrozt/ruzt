@@ -135,6 +135,7 @@ dependencies = [
 name = "boot-aarch64"
 version = "0.1.0"
 dependencies = [
+ "ruzt-abi",
  "ruzt-hal",
  "ruzt-hal-aarch64",
 ]

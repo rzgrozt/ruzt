@@ -14,17 +14,25 @@ translations. No in-use FDT data are needed after enabling translation.
 
 The assembly entry installs a private aligned stack and exception vectors,
 then enters freestanding Rust. Bootstrap translation maps only the text,
-read-only data, writable data/stack, one PL011 Device page, and the three GICv3 Device register pages used by the bootstrap. Text is
-read-only/executable at EL1; other pages are execute-never; mappings grant no
-EL0 access. Architectural translations check samples of those permissions and
-unmapped pages without dereferencing invalid addresses. The guest prints
+read-only data, writable data/stack, one PL011 Device page, and three GICv3
+Device pages. The only EL0 mappings are one read-only executable fixture page
+and its separate writable, non-executable stack page. A guard page is unmapped.
+Architectural translation queries check samples of those permissions without
+dereferencing invalid addresses. The guest prints
 through PL011 after enabling translation, verifies a designated AArch64
 `BRK` resumes from its handler, and then receives two successive one-shot
 virtual timer IRQs through GICv3. The IRQ vector saves the interrupted integer
 registers, clears the timer source before ending the interrupt, and returns
-to EL1. The guest requests clean PSCI power-off. Unexpected exceptions stop
-with syndrome/address diagnostics where UART is reachable. This does not
-implement SPI routing, a scheduler trap frame or EL0 syscalls.
+to EL1. Two cooperative kernel continuations switch between private stacks
+twice using the HAL's AAPCS64 soft-float switch, without a scheduler or address
+space change. The kernel then enters the bounded EL0 fixture, handles
+`SVC #0` (`x8` number, `x0` result) using the existing native
+`DebugPutChar` and `Exit` numbers, rejects unsupported operations, and resumes
+EL1 after a separate EL0 breakpoint fault. The smoke uses one translation
+root, masks asynchronous EL0 interrupts and disables EL0 FP/SIMD.
+There is no ELF loader, concurrent EL0 scheduling, per-process address space,
+capability syscall or SPI routing on AArch64 yet. Finally PSCI powers off the
+guest cleanly.
 
 ## Verify
 
@@ -47,11 +55,12 @@ a host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
    architecture-specific entry in the maintained kernel rather than duplicating
    the kernel. Extend the checked FDT discovery to normalize reserved regions,
    reserve the loaded artifact and establish allocator-backed mappings.
-2. Promote the verified single-CPU timer and GICv3 IRQ path into reusable HAL
-   components. Implement portable exception frames, EL0/EL1 transitions, SPI
-   routing and thread switching; verify fault containment and syscall return.
-3. Add user address spaces, per-thread context, the native syscall register ABI
-   and gated program loading. Run independent ring-3 tasks and the existing
+2. Promote the verified single-CPU timer, GICv3 IRQ path, and EL0 exception
+   mechanism into reusable HAL components. Generalize context ownership,
+   SPI routing and preemptive scheduling without relying on the smoke's
+   single continuation or masked IRQs in EL0.
+3. Add user address spaces, per-thread context, the full native syscall
+   ABI and gated program loading. Run independent EL0 tasks and the existing
    capability IPC, timed wait, isolation and resource-reclaim scenarios on EL0.
 4. Enable PSCI secondary CPU bring-up, local interrupts, cross-CPU scheduler
    wakeups and TLB invalidation, and test context migration. Keep user FP/SIMD
