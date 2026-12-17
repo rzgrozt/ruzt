@@ -15,8 +15,8 @@ fi
 extra=()
 kernel_features=()
 if "$measured"; then
-    extra=(llvm-strip swtpm)
-    kernel_features=(--features qemu-tpm-test)
+    extra=(swtpm)
+    kernel_features=(--features qemu-tpm-read-boot-pcrs)
 fi
 
 for cmd in cargo openssl sbsign sbverify virt-fw-vars qemu-system-x86_64 sfdisk mkfs.fat mmd mcopy python3 tar "${extra[@]}"; do
@@ -35,19 +35,9 @@ for name in "${programs[@]}"; do names+=(-p "$name"); done
 (cd servers && cargo build --locked --target x86_64-unknown-none --target-dir "$target" "${names[@]}")
 (cd kernel/ruzt-kernel && cargo build --locked --target-dir "$target" "${kernel_features[@]}")
 guest="$target/x86_64-unknown-none/debug"
-archive_source="$guest"
-if "$measured"; then
-    archive_source="$work/programs"
-    mkdir -- "$archive_source"
-    # The measurement fixture accepts an archive of at most 4 MiB.
-    # Strip only disposable ELF copies; never touch the shared build cache.
-    for program in "${programs[@]}"; do
-        llvm-strip --strip-debug -o "$archive_source/$program" "$guest/$program"
-    done
-fi
-tar --format=ustar --mtime=@0 --owner=0 --group=0 -cf "$work/initrd" -C "$archive_source" -- "${programs[@]}"
-if "$measured" && [[ $(stat -c %s "$work/initrd") -gt 4194304 ]]; then
-    echo 'Measured archive exceeds the kernel fixture limit of 4 MiB.' >&2
+tar --format=ustar --mtime=@0 --owner=0 --group=0 -cf "$work/initrd" -C "$guest" -- "${programs[@]}"
+if "$measured" && [[ $(stat -c %s "$work/initrd") -gt 67108864 ]]; then
+    echo 'Measured archive exceeds the kernel fixture limit of 64 MiB.' >&2
     exit 1
 fi
 RUZT_AUTH_KERNEL="$guest/ruzt-kernel" RUZT_AUTH_INITRD="$work/initrd" \
@@ -128,6 +118,7 @@ if ! "$measured"; then
 fi
 python3 - "$work" "$code" "$measured" <<'PY'
 from pathlib import Path
+import hashlib
 import re
 import shutil
 import subprocess
@@ -203,7 +194,7 @@ for case, image, store, expected in cases:
                 "-serial", f"file:{serial}",
                 *devices,
             ], stdout=subprocess.DEVNULL, stderr=errors)
-            until = time.monotonic() + 45
+            until = time.monotonic() + (90 if measured else 45)
             output = b""
             while guest.poll() is None and time.monotonic() < until:
                 output = serial.read_bytes() if serial.exists() else b""
@@ -215,6 +206,21 @@ for case, image, store, expected in cases:
                 and re.search(br"admitted authenticated EFI capsule|Ruzt booting|rootsrv process created", output)
             ):
                 raise SystemExit(f"{case}: expected {expected!r}\n{output.decode(errors='replace')}\n{stderr.read_text()}")
+            if measured:
+                def digest(label):
+                    values = re.findall(rb"(?m)^" + label + rb": ([0-9a-f]{64})\r?$", output)
+                    if len(values) != 1:
+                        raise SystemExit(f"expected a single TPM digest for {label!r}\n{output.decode(errors='replace')}")
+                    return bytes.fromhex(values[0].decode("ascii"))
+
+                with (directory / "initrd").open("rb") as initrd:
+                    expected_archive = hashlib.file_digest(initrd, "sha256").digest()
+                if digest(b"TPM fixture initrd SHA-256") != expected_archive:
+                    raise SystemExit("TPM fixture measured bytes other than the embedded archive")
+                for register in [4, 7, 9]:
+                    value = digest(f"TPM fixture PCR{register} SHA-256".encode())
+                    if not any(value):
+                        raise SystemExit(f"expected a nonzero measurement in PCR{register}")
             print(f"UEFI authentication: {case} passed", flush=True)
         finally:
             stop(guest)
