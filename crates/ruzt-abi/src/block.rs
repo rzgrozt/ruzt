@@ -3,6 +3,11 @@
 
 use crate::{ErrorCode, IpcMessage};
 
+/// A submitted device operation is allowed this long before the driver exits.
+pub const DEVICE_TIMEOUT_NS: u64 = 5_000_000_000;
+/// Leave room for completion delivery around the device's own upper bound.
+pub const RPC_TIMEOUT_NS: u64 = DEVICE_TIMEOUT_NS + 2_000_000_000;
+
 /// Startup receive endpoint.
 pub const REQUEST: u64 = 0;
 /// Startup reply endpoint.

@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub static CUT_AFTER_FLUSH: AtomicBool = AtomicBool::new(false);
 
 fn exchange(request: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
-    let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(1_000_000_000);
+    let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(block::RPC_TIMEOUT_NS);
     ruzt_ipc::send_until(SEND, request, deadline)?;
     let event = ruzt_ipc::wait_any_until(&[RECV], deadline)?;
     if event.kind != WAIT_MESSAGE {

@@ -41,13 +41,18 @@ fn main() -> ! {
         let mut message = IpcMessage::default();
         // The sole client establishes one reusable shared frame. Subsequent
         // requests carry no grants. DMA memory is never a syscall operand.
-        ruzt_ipc::recv_with_caps(
+        match ruzt_ipc::recv_with_caps(
             block::REQUEST,
             &mut message,
             SHARED,
             u8::from(shared.is_none()),
-        )
-        .expect("receive block request");
+        ) {
+            Ok(()) => {}
+            // The owner has retired this session. Reaping will drain DMA before
+            // a new service can be given a fresh set of endpoint capabilities.
+            Err(ErrorCode::InvalidCap | ErrorCode::NotFound) => ruzt_runtime::syscall::exit(0),
+            Err(error) => panic!("receive block request: {error:?}"),
+        }
         #[cfg(feature = "qemu-restart-test")]
         if message.label == block::TEST_DELEGATE_DMA
             && message.length == 0
@@ -133,7 +138,7 @@ fn main() -> ! {
                             }
                             let deadline = ruzt_runtime::syscall::monotonic_ns()
                                 .expect("read block deadline")
-                                .saturating_add(5_000_000_000);
+                                .saturating_add(block::DEVICE_TIMEOUT_NS);
                             let completion = loop {
                                 let output = if request.operation == block::READ {
                                     &mut data[..bytes]
@@ -192,6 +197,13 @@ fn main() -> ! {
                 _ => block::response(block::BAD_REQUEST),
             }
         };
-        ruzt_ipc::send(block::REPLY, &response).expect("send block response");
+        // A crashed client may never receive this reply. Do not queue it for
+        // a future session, and do not service another request on this channel.
+        let deadline = ruzt_runtime::syscall::monotonic_ns()
+            .expect("read block reply clock")
+            .saturating_add(block::RPC_TIMEOUT_NS);
+        if ruzt_ipc::send_until(block::REPLY, &response, deadline).is_err() {
+            ruzt_runtime::syscall::exit(27);
+        }
     }
 }

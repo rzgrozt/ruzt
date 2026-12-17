@@ -111,6 +111,11 @@ fn attach() -> Result<IpcMessage, ErrorCode> {
 fn exchange(message: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
     match try_exchange(message) {
         Err(ErrorCode::NotFound) => {
+            let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(block::RPC_TIMEOUT_NS);
+            let event = ruzt_ipc::wait_any_until(&[slot(STATUS)], deadline)?;
+            if event.kind != ruzt_abi::WAIT_PROCESS_EXITED {
+                return Err(ErrorCode::BadMessage);
+            }
             ruzt_ipc::wait_process(slot(STATUS))?;
             // Remove resources the previous instance may have delegated before
             // it died, while retaining these supervisor-owned authorities.
@@ -137,10 +142,14 @@ fn exchange(message: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
 }
 
 fn try_exchange(message: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
-    ruzt_ipc::send(slot(REQUEST), message)?;
-    let mut response = IpcMessage::default();
-    ruzt_ipc::recv(slot(REPLY), &mut response)?;
-    Ok(response)
+    let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(block::RPC_TIMEOUT_NS);
+    ruzt_ipc::send_until(slot(REQUEST), message, deadline)?;
+    let event = ruzt_ipc::wait_any_until(&[slot(REPLY), slot(STATUS)], deadline)?;
+    if event.kind == ruzt_abi::WAIT_MESSAGE && event.index == 0 {
+        Ok(event.message)
+    } else {
+        Err(ErrorCode::NotFound)
+    }
 }
 
 #[cfg(feature = "qemu-block-test")]
