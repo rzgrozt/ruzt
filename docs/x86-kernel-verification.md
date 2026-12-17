@@ -13,10 +13,14 @@ tools/verify-x86-kernel.sh
 
 Use `--cet` only when KVM is available and QEMU can expose both supervisor
 indirect branch tracking and user shadow stacks from the host CPU. An omitted
-or unsupported hardware test is not a pass. Use `--tpm` separately for the
-virtual TPM transport check with swtpm and OVMF installed; it is not an
-attestation of physical hardware or proof of an encrypted mount. The test harness uses disposable
-images; do not substitute any real disk.
+or unsupported hardware test is not a pass. Use `--tpm` for virtual TPM
+transport, measured BIOS boot, two-factor unlock, explicit offline recovery
+at the trust boundary, and native encrypted filesystem commit/reboot/rollback
+tests. It requires swtpm, tpm2-tools and OVMF. These fixtures use a disposable
+TPM and temporary disk images, never a physical TPM or real disk. BIOS PCR9
+fixtures do not establish signed UEFI PCR4/7/9 storage readiness. See
+[authenticated UEFI](authenticated-uefi.md) for the separate firmware and
+capsule tests, and [RuztFS v1](ruztfs-v1.md) for the storage test boundaries.
 
 ## Verification matrix
 

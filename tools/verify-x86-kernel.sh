@@ -33,7 +33,7 @@ export RUZT_QEMU_BUILD_CACHE="$cache"
 
 printf '\n== Host library tests ==\n'
 cargo test --locked --lib \
-  -p ruzt-abi -p ruzt-cap -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel \
+  -p ruzt-abi -p ruzt-cap -p ruzt-elf -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel \
   -p ruzt-virtio -p ruzt-fs -p ruzt-fs-protocol -p ruzt-volume \
   -p ruzt-seal -p ruzt-sealed-checkpoint
 
@@ -46,7 +46,7 @@ printf '\n== Bare-metal x86-64 kernel build ==\n'
 printf '\n== Bare-metal userspace and storage libraries without fixture features ==\n'
 (cd servers && cargo build --locked --target x86_64-unknown-none \
   -p rootsrv -p consoled -p pcid -p filesrv -p fsprobe \
-  -p virtioblkd -p virtiogpud -p virtioinputd)
+  -p virtioblkd -p virtiogpud -p virtioinputd -p trustd -p unlockd)
 cargo build --locked --target x86_64-unknown-none --lib \
   -p ruzt-seal -p ruzt-sealed-checkpoint
 
@@ -61,10 +61,18 @@ cargo test --locked -p boot-x86_64 --test unlock_memory -- --nocapture
 cargo test --locked -p boot-x86_64 --test trust_test -- --nocapture
 
 if (( tpm )); then
-  printf '\n== Optional TPM: Q35 guests with swtpm ==\n'
-  cargo test --locked -p boot-x86_64 --test trust_test -- --ignored --nocapture
+  printf '\n== Optional TPM: measured Q35 boots, private unlock and encrypted storage ==\n'
+  for dependency in swtpm tpm2_pcrextend tpm2_createpolicy; do
+    command -v "$dependency" >/dev/null || {
+      echo "Missing optional TPM fixture dependency: $dependency" >&2
+      exit 1
+    }
+  done
+  cargo test --locked -p boot-x86_64 --test trust_test -- --ignored --nocapture --test-threads=1
+  cargo test --locked -p boot-x86_64 --test boot_test -- test_real_tpm_ \
+    --ignored --nocapture --test-threads=1
 else
-  printf '\nVirtual TPM was not tested; use --tpm with swtpm and OVMF installed.\n'
+  printf '\nVirtual TPM was not tested; use --tpm with swtpm, tpm2-tools and OVMF installed.\n'
 fi
 
 if (( cet )); then
