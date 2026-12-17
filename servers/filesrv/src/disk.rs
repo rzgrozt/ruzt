@@ -2,12 +2,16 @@
 //! path is available in the guest. The supervisor delegates one block session.
 use ruzt_abi::{block, ErrorCode, IpcMessage, WAIT_MESSAGE};
 use ruzt_fs::MemoryStore;
-#[cfg(not(feature = "qemu-sealed-volume-test"))]
+#[cfg(not(any(feature = "qemu-sealed-volume-test", feature = "brokered-volume")))]
 use ruzt_volume::Volume;
 use ruzt_volume::{Block, Device};
-#[cfg(feature = "qemu-sealed-volume-test")]
+#[cfg(feature = "brokered-volume")]
+mod brokered;
+#[cfg(feature = "brokered-volume")]
+mod remote_anchor;
+#[cfg(all(feature = "qemu-sealed-volume-test", not(feature = "brokered-volume")))]
 mod sealed_fixture;
-#[cfg(feature = "qemu-sealed-normal-test")]
+#[cfg(all(feature = "qemu-sealed-normal-test", not(feature = "brokered-volume")))]
 mod unlock;
 
 const SEND: u64 = 7;
@@ -97,12 +101,14 @@ impl Device for Disk {
     }
 }
 
-#[cfg(not(feature = "qemu-sealed-volume-test"))]
+#[cfg(not(any(feature = "qemu-sealed-volume-test", feature = "brokered-volume")))]
 pub struct Mounted(Volume<Disk>);
-#[cfg(feature = "qemu-sealed-volume-test")]
+#[cfg(all(feature = "qemu-sealed-volume-test", not(feature = "brokered-volume")))]
 pub struct Mounted(sealed_fixture::FixtureVolume);
+#[cfg(feature = "brokered-volume")]
+pub struct Mounted(brokered::BrokeredVolume);
 
-#[cfg(not(feature = "qemu-sealed-volume-test"))]
+#[cfg(not(any(feature = "qemu-sealed-volume-test", feature = "brokered-volume")))]
 fn classify(error: ruzt_volume::Error<ErrorCode>) -> ruzt_fs_protocol::Status {
     use ruzt_fs_protocol::Status;
     use ruzt_volume::Error;
@@ -114,7 +120,9 @@ fn classify(error: ruzt_volume::Error<ErrorCode>) -> ruzt_fs_protocol::Status {
         _ => ruzt_runtime::syscall::exit(24),
     }
 }
-#[cfg(feature = "qemu-sealed-volume-test")]
+#[cfg(feature = "brokered-volume")]
+use brokered::classify;
+#[cfg(all(feature = "qemu-sealed-volume-test", not(feature = "brokered-volume")))]
 use sealed_fixture::classify;
 impl Mounted {
     /// Snapshot operations require a clean durable generation. Operational
@@ -143,9 +151,9 @@ impl Mounted {
         Ok(Response::status(Status::Ok))
     }
     fn snapshots(&self) -> Result<impl Iterator<Item = u64> + '_, ruzt_fs_protocol::Status> {
-        #[cfg(not(feature = "qemu-sealed-volume-test"))]
+        #[cfg(not(any(feature = "qemu-sealed-volume-test", feature = "brokered-volume")))]
         return Ok(self.0.snapshots());
-        #[cfg(feature = "qemu-sealed-volume-test")]
+        #[cfg(any(feature = "qemu-sealed-volume-test", feature = "brokered-volume"))]
         self.0.snapshots().map_err(classify)
     }
 
@@ -154,10 +162,47 @@ impl Mounted {
     }
 
     pub fn open() -> Self {
-        let mut grant = IpcMessage::default();
-        ruzt_ipc::recv_with_caps(super::REQUEST, &mut grant, SEND, 3)
+        let count = if cfg!(feature = "brokered-volume") {
+            4
+        } else {
+            3
+        };
+        let deadline = ruzt_runtime::syscall::monotonic_ns()
+            .expect("read block startup clock")
+            .saturating_add(block::RPC_TIMEOUT_NS);
+        let event = ruzt_ipc::wait_any_with_caps_until(&[super::REQUEST], SEND, count, deadline)
             .expect("receive block session");
-        assert_eq!((grant.sender_badge, grant.cap_count), (0, 3));
+        let grant = event.message;
+        assert_eq!(
+            (
+                event.kind,
+                event.index,
+                grant.sender_badge,
+                grant.cap_count,
+                grant.label,
+                grant.length,
+                grant.flags
+            ),
+            (WAIT_MESSAGE, 0, 0, count, 0, 0, 0)
+        );
+        #[cfg(feature = "brokered-volume")]
+        {
+            use ruzt_abi::CapRights;
+            let rw = CapRights::READ.union(CapRights::WRITE);
+            for (i, (cap, rights)) in grant
+                .caps
+                .iter()
+                .zip([CapRights::WRITE, CapRights::READ, rw, CapRights::WRITE])
+                .enumerate()
+            {
+                assert_eq!(
+                    (cap.cptr, cap.rights, cap.badge),
+                    (SEND + i as u64, rights, 0)
+                );
+            }
+            ruzt_ipc::move_cap(10, brokered::READY)
+                .expect("separate ready grant from reserved broker slots");
+        }
         let geometry = exchange(&IpcMessage {
             label: block::GEOMETRY,
             ..IpcMessage::default()
@@ -166,9 +211,11 @@ impl Mounted {
         let sectors = u64::from_le_bytes(geometry.data[..8].try_into().unwrap());
         assert_eq!(geometry, block::geometry(sectors, false, true));
         assert_eq!(sectors % 8, 0);
-        #[cfg(feature = "qemu-sealed-volume-test")]
+        #[cfg(feature = "brokered-volume")]
+        return Self(brokered::mount(Disk(sectors / 8)));
+        #[cfg(all(feature = "qemu-sealed-volume-test", not(feature = "brokered-volume")))]
         return Self(sealed_fixture::mount(Disk(sectors / 8)));
-        #[cfg(not(feature = "qemu-sealed-volume-test"))]
+        #[cfg(not(any(feature = "qemu-sealed-volume-test", feature = "brokered-volume")))]
         {
             let volume = match Volume::mount(Disk(sectors / 8)) {
                 Ok(volume) => volume,

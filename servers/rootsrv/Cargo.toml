@@ -13,9 +13,11 @@ qemu-gpu-test = []
 qemu-ipc-badge-test = []
 qemu-fs-test = []
 dev-volume = []
+brokered-volume = ["dev-volume"]
 qemu-volume-test = ["dev-volume"]
 qemu-sealed-volume-test = ["qemu-volume-test"]
 qemu-sealed-normal-test = ["qemu-sealed-volume-test"]
+qemu-sealed-brokered-test = ["qemu-sealed-volume-test", "brokered-volume", "dep:zeroize"]
 qemu-input-test = []
 qemu-remount-test = ["qemu-volume-test"]
 
@@ -26,6 +28,7 @@ ruzt-driver-sdk = { path = "../../crates/ruzt-driver-sdk" }
 ruzt-runtime = { path = "../../crates/ruzt-runtime" }
 ruzt-abi = { path = "../../crates/ruzt-abi" }
 ruzt-ipc = { path = "../../crates/ruzt-ipc" }
+zeroize = { version = "1.9", default-features = false, optional = true }
 
 [[bin]]
 name = "rootsrv-budget-probe"

@@ -5,6 +5,8 @@ extern crate alloc;
 
 mod display_service;
 mod block_service;
+#[cfg(feature = "qemu-sealed-brokered-test")]
+mod broker_fixture;
 mod file_service;
 mod input_service;
 mod pci_service;
@@ -965,12 +967,17 @@ fn main() -> ! {
     block_service::start().expect("start native block service");
     #[cfg(not(feature = "qemu-sealed-volume-test"))]
     file_service::start().expect("start native filesystem service");
-    #[cfg(feature = "qemu-sealed-volume-test")]
+    #[cfg(all(feature = "qemu-sealed-volume-test", not(feature = "qemu-sealed-brokered-test")))]
     if file_service::start().is_err() {
         write_line("rootsrv: sealed fixture refused startup; no root granted");
     }
     #[cfg(not(feature = "qemu-gpu-test"))]
     let mut gpu = display_service::start_normal();
+
+    #[cfg(feature = "qemu-sealed-brokered-test")]
+    if broker_fixture::start().is_err() {
+        write_line("rootsrv: encrypted filesrv refused TPM-backed startup; no root granted");
+    }
 
     assert_eq!(
         ruzt_driver_sdk::wait_irq(u64::MAX),

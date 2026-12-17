@@ -853,6 +853,7 @@ dependencies = [
  "ruzt-fs-protocol",
  "ruzt-ipc",
  "ruzt-runtime",
+ "zeroize",
 ]
 
 [[package]]

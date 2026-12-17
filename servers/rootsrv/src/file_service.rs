@@ -28,13 +28,18 @@ fn client() -> Client {
     }
 }
 
-pub(super) fn start() -> Result<(), ErrorCode> {
+fn initialize() -> Result<(), ErrorCode> {
     ruzt_ipc::create_cnode(ROOTSRV_UNTYPED, TABLE, 5)?;
     ruzt_ipc::open_boot_program(ROOTSRV_BOOT_PROGRAMS, "filesrv", slot(PROGRAM))?;
     ruzt_ipc::split_untyped(ROOTSRV_UNTYPED, slot(MEMORY), 22)?;
     ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(REPLY), RetypeKind::Endpoint)?;
     ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(FRAME), RetypeKind::Frame)?;
-    spawn()?;
+    spawn()
+}
+
+#[cfg(not(feature = "qemu-sealed-brokered-test"))]
+pub(super) fn start() -> Result<(), ErrorCode> {
+    initialize()?;
     #[cfg(feature = "dev-volume")]
     super::block_service::delegate(slot(REQUEST))?;
     #[cfg(feature = "qemu-sealed-normal-test")]
@@ -55,7 +60,10 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     Ok(())
 }
 
-#[cfg(feature = "qemu-sealed-normal-test")]
+#[cfg(all(
+    feature = "qemu-sealed-normal-test",
+    not(feature = "qemu-sealed-brokered-test")
+))]
 fn await_initial_unlock() -> Result<ruzt_fs_client::Reply, ErrorCode> {
     // Don't resend Root, reuse grants, or make a retry budget for mutation.
     // The fixture-only notice uses separate process startup authority.
@@ -83,6 +91,75 @@ fn await_initial_unlock() -> Result<ruzt_fs_client::Reply, ErrorCode> {
     client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))
 }
 
+#[cfg(feature = "brokered-volume")]
+pub(super) struct BrokeredSession {
+    /// Restricted sender to this volume's anchor service.
+    pub request: u64,
+    /// Dedicated response receiver; never reused for a new filesrv mount.
+    pub reply: u64,
+    /// Private shared commit frame.
+    pub publish: u64,
+    /// One-shot unlocked master key frame, not a recovery/normal credential.
+    pub custody: u64,
+}
+
+#[cfg(feature = "brokered-volume")]
+pub(super) fn start_brokered(session: BrokeredSession) -> Result<(), ErrorCode> {
+    const READY_SLOT: u8 = 28;
+    const BIND: u64 = 0x525a_5442_4e44;
+    initialize()?;
+    let ready = slot(READY_SLOT);
+    ruzt_ipc::retype(ROOTSRV_UNTYPED, ready, RetypeKind::Endpoint)?;
+    let launch = (|| {
+        super::block_service::delegate_brokered(slot(REQUEST), ready)?;
+        let rw = CapRights::READ.union(CapRights::WRITE);
+        let mut bind = IpcMessage {
+            label: BIND,
+            cap_count: 4,
+            ..IpcMessage::default()
+        };
+        for (cap, (cptr, rights)) in bind.caps.iter_mut().zip([
+            (session.request, CapRights::WRITE),
+            (session.reply, CapRights::READ),
+            (session.publish, rw),
+            (session.custody, rw),
+        ]) {
+            *cap = CapTransferSlot {
+                cptr,
+                rights,
+                badge: 0,
+            };
+        }
+        let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(60_000_000_000);
+        ruzt_ipc::send_until(slot(REQUEST), &bind, deadline)?;
+        let event = ruzt_ipc::wait_any_until(&[ready, slot(STATUS)], deadline)?;
+        if event.index != 0
+            || event.kind != ruzt_abi::WAIT_MESSAGE
+            || event.message != IpcMessage::default()
+        {
+            return Err(ErrorCode::NotFound);
+        }
+        // filesrv already scrubbed the custody frame; this removes any
+        // copies left by a participant. It is never used for a second mount.
+        ruzt_ipc::revoke(session.custody)?;
+        let result = client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))?;
+        if result.response.status != Status::Ok {
+            return Err(ErrorCode::BadMessage);
+        }
+        Ok(())
+    })();
+    let _ = ruzt_ipc::delete(ready);
+    if launch.is_err() {
+        // No broad transport authority or RAM fallback after a failed mount.
+        let _ = ruzt_ipc::revoke(slot(REQUEST));
+        let _ = ruzt_ipc::delete(slot(REQUEST));
+        let _ = ruzt_ipc::write_frame(session.custody, 0, &[0; 4096]);
+        let _ = ruzt_ipc::revoke(session.custody);
+    }
+    let _ = ruzt_ipc::delete(session.custody);
+    launch
+}
+
 fn spawn() -> Result<(), ErrorCode> {
     ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(REQUEST), RetypeKind::Endpoint)?;
     let mut grants = IpcMessage {
@@ -101,9 +178,15 @@ fn spawn() -> Result<(), ErrorCode> {
         rights: CapRights::WRITE,
         badge: 0,
     };
-    #[cfg(feature = "qemu-sealed-normal-test")]
+    #[cfg(all(
+        feature = "qemu-sealed-normal-test",
+        not(feature = "qemu-sealed-brokered-test")
+    ))]
     let allocation = ruzt_abi::ROOTSRV_UNLOCK_UNTYPED;
-    #[cfg(not(feature = "qemu-sealed-normal-test"))]
+    #[cfg(any(
+        not(feature = "qemu-sealed-normal-test"),
+        feature = "qemu-sealed-brokered-test"
+    ))]
     let allocation = slot(MEMORY);
     let result = ruzt_ipc::spawn_program(slot(PROGRAM), slot(STATUS), &grants, 1, allocation);
     if result.is_err() {
@@ -730,7 +813,7 @@ pub(super) fn stop_replacement() -> Result<(), ErrorCode> {
 }
 
 #[cfg(feature = "qemu-sealed-volume-test")]
-fn verify_sealed_volume() -> Result<(), ErrorCode> {
+pub(super) fn verify_sealed_volume() -> Result<(), ErrorCode> {
     const PROJECT: u8 = 12;
     const MEMO: u8 = 13;
     const SIDE: u8 = 14;

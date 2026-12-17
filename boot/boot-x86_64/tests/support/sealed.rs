@@ -79,29 +79,83 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn verify(image: &Path, material: &[u8; 112]) {
-    let file = File::open(image).unwrap();
-    let mut device = Image(file.try_clone().unwrap());
-    let mut header = [0; BLOCK_BYTES];
-    device.read(PHYSICAL_BLOCKS - 2, &mut header).unwrap();
-    let master = Header::from_bytes(&header[..HEADER_BYTES])
+fn open_master(image: &Path, material: &[u8; 112]) -> MasterKey {
+    let mut device = Image(File::open(image).unwrap());
+    let mut bytes = [0; BLOCK_BYTES];
+    device.read(PHYSICAL_BLOCKS - 2, &mut bytes).unwrap();
+    let envelope = Header::from_bytes(&bytes[..HEADER_BYTES]).unwrap();
+    let key = RecoveryKey::from_backup(
+        material[16..80]
+            .try_into()
+            .map(zeroize::Zeroizing::new)
+            .unwrap(),
+    );
+    envelope
+        .unlock_recovery(material[..16].try_into().unwrap(), &key)
         .unwrap()
-        .unlock_recovery(
-            material[..16].try_into().unwrap(),
-            &RecoveryKey::from_backup(
-                material[16..80]
-                    .try_into()
-                    .map(zeroize::Zeroizing::new)
-                    .unwrap(),
-            ),
-        )
+}
+
+pub fn tpm_enrollment_inputs(
+    image: &Path,
+    material: &[u8; 112],
+) -> ([u8; 48], zeroize::Zeroizing<[u8; 80]>) {
+    let master = open_master(image, material);
+    let capsule = master.with_authorized_handoff(|bytes| zeroize::Zeroizing::new(*bytes));
+    let mut backing = Image(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(image)
+            .unwrap(),
+    );
+    let mut original = [0; BLOCK_BYTES];
+    backing.read(PHYSICAL_BLOCKS - 1, &mut original).unwrap();
+    let root = original[..48].try_into().unwrap();
+    backing
+        .write(PHYSICAL_BLOCKS - 1, &[0; BLOCK_BYTES])
         .unwrap();
-    let mut v = Volume::mount(
-        TreeDevice(Image(file)),
-        DiskAnchor::new(device).unwrap(),
-        master,
+    backing.flush().unwrap();
+    (root, capsule)
+}
+
+struct HostWitness(ruzt_volume::sealed::Commitment);
+impl ruzt_volume::sealed::Anchor for HostWitness {
+    type Error = ();
+    fn load(&mut self) -> Result<Option<ruzt_volume::sealed::Commitment>, ()> {
+        Ok(Some(self.0))
+    }
+    fn publish(
+        &mut self,
+        _: Option<ruzt_volume::sealed::Commitment>,
+        _: ruzt_volume::sealed::Commitment,
+    ) -> Result<(), ()> {
+        Err(())
+    }
+}
+pub fn verify_tpm_selected(image: &Path, material: &[u8; 112], selected: &[u8]) {
+    let root = ruzt_volume::sealed::Commitment::from_trusted_bytes(selected).unwrap();
+    verify_with(image, material, HostWitness(root));
+    let mut raw = Image(File::open(image).unwrap());
+    let mut former_anchor = [0; BLOCK_BYTES];
+    raw.read(PHYSICAL_BLOCKS - 1, &mut former_anchor).unwrap();
+    assert_eq!(former_anchor, [0; BLOCK_BYTES]);
+}
+
+pub fn verify(image: &Path, material: &[u8; 112]) {
+    verify_with(
+        image,
+        material,
+        DiskAnchor::new(Image(File::open(image).unwrap())).unwrap(),
     )
-    .unwrap();
+}
+
+fn verify_with<A: ruzt_volume::sealed::Anchor>(image: &Path, material: &[u8; 112], anchor: A)
+where
+    A::Error: core::fmt::Debug,
+{
+    let file = File::open(image).unwrap();
+    let master = open_master(image, material);
+    let mut v = Volume::mount(TreeDevice(Image(file)), anchor, master).unwrap();
     let store = v.store().unwrap();
     let project = store.lookup(store.root(), "Private project").unwrap();
     for (name, id, expected) in [

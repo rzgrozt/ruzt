@@ -362,6 +362,16 @@ fn verify_reclaimed_budget() -> Result<(), ErrorCode> {
 /// The supervisor stops issuing requests before handing off these grants.
 #[cfg(feature = "dev-volume")]
 pub(super) fn delegate(endpoint: u64) -> Result<(), ErrorCode> {
+    delegate_mount(endpoint,None)
+}
+
+#[cfg(feature = "brokered-volume")]
+pub(super) fn delegate_brokered(endpoint:u64, mount_ready:u64) -> Result<(),ErrorCode> {
+    delegate_mount(endpoint,Some(mount_ready))
+}
+
+#[cfg(feature = "dev-volume")]
+fn delegate_mount(endpoint:u64, mount_ready:Option<u64>)->Result<(),ErrorCode> {
     let mut grants = IpcMessage {
         cap_count: 3,
         ..IpcMessage::default()
@@ -376,6 +386,10 @@ pub(super) fn delegate(endpoint: u64) -> Result<(), ErrorCode> {
             rights,
             badge: 0,
         };
+    }
+    if let Some(mount_ready)=mount_ready {
+        grants.cap_count += 1;
+        grants.caps[3]=CapTransferSlot{cptr:mount_ready, rights:CapRights::WRITE,badge:0};
     }
     ruzt_ipc::send_until(
         endpoint,

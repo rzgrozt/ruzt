@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 #[path = "support/sealed.rs"]
 mod sealed;
+#[path = "support/tpm_volume.rs"]
+mod tpm_volume;
 
 #[path = "support/ivshmem.rs"]
 #[cfg(target_os = "linux")]
@@ -476,6 +478,7 @@ enum Services {
     RecoverVolumeConsole,
     SealedVolumeConsole,
     SealedNormalVolumeConsole,
+    TpmSealedVolumeConsole,
     MountedVolume,
 }
 
@@ -1119,6 +1122,9 @@ fn build_firmware_image(
         if matches!(services, Services::FilesystemConsole) {
             programs.push("fsprobe");
         }
+        if matches!(services, Services::TpmSealedVolumeConsole) {
+            programs.push("trustd");
+        }
         let mut build = Command::new(env!("CARGO"));
         build.args(["build", "--locked", "--target", "x86_64-unknown-none", "--target-dir"])
             .arg(&build_dir)
@@ -1153,6 +1159,9 @@ fn build_firmware_image(
                 "--features",
                 "rootsrv/qemu-remount-test,filesrv/qemu-remount-test",
             ]),
+            Services::TpmSealedVolumeConsole => build
+                .env("RUZT_QEMU_TPM_CUSTODY", std::fs::read_to_string(temp.join("fixture-custody.hex")).expect("ephemeral custody only"))
+                .args(["-p","trustd","--features", "rootsrv/qemu-sealed-brokered-test,filesrv/qemu-sealed-brokered-test,trustd/fixture-pcr9"]),
             Services::SealedNormalVolumeConsole => build
                 .env("RUZT_SEALED_QEMU_RECOVERY", std::fs::read_to_string(temp.join("sealed-fixture-key.hex")).expect("fixture-only material"))
                 .args(["--features", "rootsrv/qemu-sealed-normal-test,filesrv/qemu-sealed-normal-test"]),
