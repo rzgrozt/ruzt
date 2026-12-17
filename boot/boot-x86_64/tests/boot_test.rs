@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 #[path = "support/sealed.rs"]
 mod sealed;
+#[path = "support/secure_ovmf.rs"]
+mod secure_ovmf;
 #[path = "support/tpm_volume.rs"]
 mod tpm_volume;
 
@@ -526,6 +528,7 @@ enum Services {
     TpmSealedVolumeConsole,
     TpmUnsealVolumeConsole,
     TpmRemountVolumeConsole,
+    TpmSignedVolumeConsole,
     MountedVolume,
 }
 
@@ -1188,6 +1191,25 @@ fn build_firmware_image(
     services: Services,
     uefi: bool,
 ) -> PathBuf {
+    with_guest_artifacts(temp, kernel_feature, services, |_, kernel, programs| {
+        let disk_image = temp.join("ruzt-test.img");
+        if uefi {
+            boot_x86_64::create_uefi_image(&disk_image, kernel, programs)
+        } else {
+            boot_x86_64::create_image(&disk_image, kernel, programs)
+        }
+        .expect("Failed to create disk image");
+        disk_image
+    })
+}
+
+// Keep a shared target locked through final archive/image creation.
+fn with_guest_artifacts<T>(
+    temp: &Path,
+    kernel_feature: &str,
+    services: Services,
+    finish: impl FnOnce(&Path, &Path, &[&str]) -> T,
+) -> T {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let kernel_dir = workspace.join("kernel/ruzt-kernel");
     let shared = std::env::var_os("RUZT_QEMU_BUILD_CACHE").map(PathBuf::from);
@@ -1204,10 +1226,10 @@ fn build_firmware_image(
         if matches!(services, Services::FilesystemConsole) {
             programs.push("fsprobe");
         }
-        if matches!(services, Services::TpmSealedVolumeConsole | Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole) {
+        if matches!(services, Services::TpmSealedVolumeConsole | Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole | Services::TpmSignedVolumeConsole) {
             programs.push("trustd");
         }
-        if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole) {
+        if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole | Services::TpmSignedVolumeConsole) {
             programs.push("unlockd");
         }
         let mut build = Command::new(env!("CARGO"));
@@ -1253,6 +1275,9 @@ fn build_firmware_image(
             Services::TpmRemountVolumeConsole => build
                 .env("RUZT_QEMU_TPM_UNLOCK_HEADER", std::fs::read_to_string(temp.join("fixture-header.hex")).expect("public envelope, no key bytes"))
                 .args(["-p","trustd","-p","unlockd","--features", "rootsrv/qemu-sealed-broker-remount-test,filesrv/qemu-sealed-broker-remount-test,trustd/fixture-pcr9,unlockd/fixture-pcr9"]),
+            Services::TpmSignedVolumeConsole => build
+                .env("RUZT_QEMU_TPM_UNLOCK_HEADER", std::fs::read_to_string(temp.join("fixture-header.hex")).expect("public envelope, no key bytes"))
+                .args(["--features", "rootsrv/qemu-sealed-uefi-policy-test,filesrv/qemu-sealed-brokered-test,trustd/fixture-provision,unlockd/fixture-provision"]),
             Services::TpmUnsealVolumeConsole => build
                 .env("RUZT_QEMU_TPM_UNLOCK_HEADER", std::fs::read_to_string(temp.join("fixture-header.hex")).expect("public envelope, no key bytes"))
                 .args(["-p","trustd","-p","unlockd","--features", "rootsrv/qemu-sealed-tpm-unlock-test,filesrv/qemu-sealed-brokered-test,trustd/fixture-pcr9,unlockd/fixture-pcr9"]),
@@ -1299,7 +1324,6 @@ fn build_firmware_image(
         .expect("Failed to build kernel");
     assert!(status.success(), "Kernel build failed: {status}");
 
-    let disk_image = temp.join("ruzt-test.img");
     let kernel = if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole) {
         // The combined debug ELF archive is large enough to stop SeaBIOS
         // before serial. Strip only private fixture copies; the measured
@@ -1316,13 +1340,7 @@ fn build_firmware_image(
     } else {
         debug_dir.join("ruzt-kernel")
     };
-    if uefi {
-        boot_x86_64::create_uefi_image(&disk_image, &kernel, &programs)
-    } else {
-        boot_x86_64::create_image(&disk_image, &kernel, &programs)
-    }
-    .expect("Failed to create disk image");
-    disk_image
+    finish(&build_dir, &kernel, &programs)
 }
 
 fn run_smoke_test(disk_image: &Path, options: &[&str]) -> String {

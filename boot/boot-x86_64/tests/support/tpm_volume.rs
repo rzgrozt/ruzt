@@ -6,9 +6,31 @@ mod remount;
 use super::*;
 use std::{fs, thread};
 
+#[path = "pcr_replay.rs"]
+mod pcr_replay;
+
 const INDEX: &str = "0x01500020";
 const SHA_PCR: &str = "sha256:9";
 const PCR_LOG: &str = "TPM fixture PCR9 SHA-256: ";
+
+struct Measurements {
+    initrd: String,
+    values: Vec<String>,
+}
+
+struct Policy {
+    observed: Measurements,
+    preflight_events: Option<Vec<pcr_replay::Extend>>,
+}
+impl Policy {
+    fn selection(&self) -> &'static str {
+        if self.preflight_events.is_some() {
+            pcr_replay::BANK
+        } else {
+            SHA_PCR
+        }
+    }
+}
 const INITRD_LOG: &str = "TPM fixture initrd SHA-256: ";
 
 struct Tpm(Child);
@@ -36,6 +58,10 @@ impl Fixture {
         }
     }
     fn start(&self, tools_mode: bool) -> Tpm {
+        self.start_with_log(tools_mode, None)
+    }
+
+    fn start_with_log(&self, tools_mode: bool, trace: Option<&Path>) -> Tpm {
         for p in [&self.control, &self.server] {
             if p.exists() {
                 fs::remove_file(p).unwrap();
@@ -50,6 +76,10 @@ impl Fixture {
             "--ctrl",
             &format!("type=unixio,path={},mode=0600", self.control.display()),
         ]);
+        if let Some(trace) = trace {
+            assert!(!tools_mode, "trace only the fresh, unprovisioned guest");
+            command.args(["--log", &format!("file={},level=20", trace.display())]);
+        }
         if tools_mode {
             command.args([
                 "--server",
@@ -85,18 +115,34 @@ impl Fixture {
             String::from_utf8_lossy(&result.stderr)
         );
     }
-    fn select_pcr(&self, initrd: &str, pcr: &str) {
-        self.tool("tpm2_pcrextend", &[&format!("9:sha256={initrd}")]);
-        self.tool("tpm2_pcrread", &[SHA_PCR, "-o", "current.pcr"]);
+    fn select_pcr(&self, policy: &Policy) {
+        if let Some(events) = &policy.preflight_events {
+            for event in events {
+                self.tool(
+                    "tpm2_pcrextend",
+                    &[&format!(
+                        "{}:sha256={}",
+                        event.index,
+                        sealed::hex(&event.digest)
+                    )],
+                );
+            }
+        } else {
+            self.tool(
+                "tpm2_pcrextend",
+                &[&format!("9:sha256={}", policy.observed.initrd)],
+            );
+        }
+        self.tool("tpm2_pcrread", &[policy.selection(), "-o", "current.pcr"]);
         assert_eq!(
             sealed::hex(&fs::read(self.directory.join("current.pcr")).unwrap()),
-            pcr,
-            "host PCR replay must match the actual enrollment measurement"
+            policy.observed.values.concat(),
+            "every replayed PCR must equal the real firmware/guest measurement"
         );
     }
-    fn enroll(&self, initrd: &str, pcr: &str, root: &[u8; 48], unseal: Option<&[u8]>) {
+    fn enroll(&self, policy: &Policy, root: &[u8; 48], unseal: Option<&[u8]>) {
         let _tpm = self.start(true);
-        self.select_pcr(initrd, pcr);
+        self.select_pcr(policy);
         fs::write(self.directory.join("first-root"), root).unwrap();
         self.tool("tpm2_getrandom", &["32", "-o", "owner.auth"]);
         self.tool("tpm2_changeauth", &["-c", "o", "file:owner.auth"]);
@@ -105,7 +151,7 @@ impl Fixture {
             &[
                 "--policy-pcr",
                 "-l",
-                SHA_PCR,
+                policy.selection(),
                 "-f",
                 "current.pcr",
                 "-L",
@@ -132,7 +178,10 @@ impl Fixture {
             "tpm2_startauthsession",
             &["--policy-session", "-S", "tree.session"],
         );
-        self.tool("tpm2_policypcr", &["-S", "tree.session", "-l", SHA_PCR]);
+        self.tool(
+            "tpm2_policypcr",
+            &["-S", "tree.session", "-l", policy.selection()],
+        );
         self.tool(
             "tpm2_nvwrite",
             &[
@@ -227,14 +276,17 @@ impl Fixture {
             self.tool("tpm2_flushcontext", &["-t"]);
         }
     }
-    fn commitment(&self, initrd: &str, pcr: &str) -> Vec<u8> {
+    fn commitment(&self, policy: &Policy) -> Vec<u8> {
         let _tpm = self.start(true);
-        self.select_pcr(initrd, pcr);
+        self.select_pcr(policy);
         self.tool(
             "tpm2_startauthsession",
             &["--policy-session", "-S", "tree.session"],
         );
-        self.tool("tpm2_policypcr", &["-S", "tree.session", "-l", SHA_PCR]);
+        self.tool(
+            "tpm2_policypcr",
+            &["-S", "tree.session", "-l", policy.selection()],
+        );
         self.tool(
             "tpm2_nvread",
             &[
@@ -253,7 +305,7 @@ impl Fixture {
         fs::read(self.directory.join("selected-root")).unwrap()
     }
 }
-fn measurements(serial: &str) -> (String, String) {
+fn measurements(serial: &str, signed: bool) -> Measurements {
     let digest = |name| {
         let value = serial
             .lines()
@@ -262,38 +314,76 @@ fn measurements(serial: &str) -> (String, String) {
         assert!(value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()));
         value.to_owned()
     };
-    (digest(INITRD_LOG), digest(PCR_LOG))
+    let values = if signed {
+        assert!(serial.contains("Ruzt: admitted authenticated EFI capsule"));
+        [
+            "TPM fixture PCR4 SHA-256: ",
+            "TPM fixture PCR7 SHA-256: ",
+            PCR_LOG,
+        ]
+        .into_iter()
+        .map(digest)
+        .collect()
+    } else {
+        vec![digest(PCR_LOG)]
+    };
+    Measurements {
+        initrd: digest(INITRD_LOG),
+        values,
+    }
 }
 
 #[test]
 #[ignore = "requires swtpm and tpm2-tools (private simulator only)"]
 fn test_real_tpm_anchor_rejects_a_complete_stale_encrypted_disk() {
-    run(false);
+    run(false, false);
 }
 
 #[test]
 #[ignore = "requires swtpm and tpm2-tools (private simulator only)"]
 fn test_real_tpm_unseal_opens_native_files_and_refuses_disk_rollback() {
-    run(true);
+    run(true, false);
 }
 
-fn run(unseal: bool) {
+#[test]
+#[ignore = "requires private swtpm, tpm2-tools, and the disposable Secure Boot OVMF fixture tools"]
+fn test_authenticated_uefi_pcr_policy_unseal_mount_and_rollback() {
+    run(true, true);
+}
+
+fn run(unseal: bool, signed: bool) {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(temp.path());
     let image = temp.path().join("disposable-tpm-sealed.img");
     let unlock = sealed::provision(&image);
     let initial = sealed::take_fixture_anchor(&image);
-    let boot = if unseal {
+    let mut secure = None;
+    let boot = if signed {
         fs::write(
             temp.path().join("fixture-header.hex"),
             sealed::hex(&sealed::fixture_header(&image)),
         )
         .unwrap();
-        build_image(
+        secure = Some(with_guest_artifacts(
+            temp.path(),
+            "qemu-rootsrv-test,qemu-tpm-read-boot-pcrs,unlock-memory",
+            Services::TpmSignedVolumeConsole,
+            |target, kernel, programs| {
+                secure_ovmf::SecureOvmf::build(temp.path(), target, kernel, programs)
+            },
+        ));
+        None
+    } else if unseal {
+        fs::write(
+            temp.path().join("fixture-header.hex"),
+            sealed::hex(&sealed::fixture_header(&image)),
+        )
+        .unwrap();
+        Some(build_image(
             temp.path(),
             "qemu-rootsrv-test,qemu-tpm-test,unlock-memory",
             Services::TpmUnsealVolumeConsole,
-        )
+        ))
     } else {
         let custody = sealed::fixture_custody(&image, &unlock);
         fs::write(
@@ -301,11 +391,11 @@ fn run(unseal: bool) {
             sealed::hex(custody.as_ref()),
         )
         .unwrap();
-        build_image(
+        Some(build_image(
             temp.path(),
             "qemu-rootsrv-test,qemu-tpm-test",
             Services::TpmSealedVolumeConsole,
-        )
+        ))
     };
     let before = fs::read(&image).unwrap();
     let drive = format!(
@@ -333,23 +423,55 @@ fn run(unseal: bool) {
         "-device",
         "tpm-tis,tpmdev=tpm0",
     ];
-    let (initrd, pcr) = {
-        let _tpm = fixture.start(false);
+    let launch = |log: &Path| {
+        if let Some(secure) = &secure {
+            // The signed fixture owns its SMM-enabled machine definition.
+            secure.launch(log, &devices[2..])
+        } else {
+            launch_guest(
+                Command::new("qemu-system-x86_64"),
+                boot.as_ref().unwrap(),
+                log,
+                &devices,
+            )
+        }
+    };
+    let trace = temp.path().join("preflight-tpm.trace");
+    let observed = {
+        let _tpm = fixture.start_with_log(false, signed.then_some(trace.as_path()));
         let log = temp.path().join("pcr-enrollment.log");
-        let mut guest = start_guest_with_devices(&boot, &log, &devices);
+        let mut guest = launch(&log);
         let serial = wait_for_serial(
             &mut guest.child,
             &log,
             "TPM fixture: GetRandom and measured initrd PCR9 verified",
             Instant::now() + BOOT_TIMEOUT,
         );
-        measurements(&serial)
+        measurements(&serial, signed)
     };
-    fixture.enroll(&initrd, &pcr, &initial, unseal.then_some(&unlock[80..112]));
+    let preflight_events = if let Some(secure) = &secure {
+        assert_eq!(observed.initrd, secure.initrd_digest());
+        let events = pcr_replay::decode(&fs::read_to_string(&trace).unwrap())
+            .expect("capture the authenticated firmware and guest PCR inputs");
+        let last = events.iter().rev().find(|ext| ext.index == 9).unwrap();
+        assert_eq!(
+            sealed::hex(&last.digest),
+            observed.initrd,
+            "PCR9 measured the admitted archive"
+        );
+        Some(events)
+    } else {
+        None
+    };
+    let policy = Policy {
+        observed,
+        preflight_events,
+    };
+    fixture.enroll(&policy, &initial, unseal.then_some(&unlock[80..112]));
     {
         let _tpm = fixture.start(false);
         let log = temp.path().join("tpm-cut.log");
-        let mut guest = launch_guest(Command::new("qemu-system-x86_64"), &boot, &log, &devices);
+        let mut guest = launch(&log);
         let marker = "rootsrv: no success for sealed commit whose external root was not published";
         let serial = wait_for_serial(
             &mut guest.child,
@@ -357,7 +479,9 @@ fn run(unseal: bool) {
             marker,
             Instant::now() + BOOT_TIMEOUT,
         );
-        assert_eq!(measurements(&serial), (initrd.clone(), pcr.clone()));
+        let observed = measurements(&serial, signed);
+        assert_eq!(observed.initrd, policy.observed.initrd);
+        assert_eq!(observed.values, policy.observed.values);
         if unseal {
             assert_markers(
                 &serial,
@@ -379,7 +503,7 @@ fn run(unseal: bool) {
         guest.child.kill().unwrap();
         assert!(!guest.child.wait().unwrap().success());
     }
-    let latest = fixture.commitment(&initrd, &pcr);
+    let latest = fixture.commitment(&policy);
     assert_ne!(latest.as_slice(), &initial[..]);
     let live = ruzt_volume::sealed::Commitment::from_trusted_bytes(&latest).unwrap();
     assert_eq!(
@@ -391,9 +515,10 @@ fn run(unseal: bool) {
     {
         let _tpm = fixture.start(false);
         let log = temp.path().join("tpm-reboot.log");
-        let mut guest = start_guest_with_devices(&boot, &log, &devices);
-        wait_for_serial(&mut guest.child,&log,
+        let mut guest = launch(&log);
+        let serial = wait_for_serial(&mut guest.child,&log,
             "rootsrv: fresh guest reopened encrypted document hierarchy, versions and retained generation",Instant::now()+BOOT_TIMEOUT);
+        assert_eq!(measurements(&serial, signed).values, policy.observed.values);
     }
     // Roll back all sectors, including the keyring. The distinct TPM state
     // still selects the current authoritative root, not the stale disk.
@@ -401,7 +526,7 @@ fn run(unseal: bool) {
     {
         let _tpm = fixture.start(false);
         let log = temp.path().join("tpm-rollback.log");
-        let mut guest = start_guest_with_devices(&boot, &log, &devices);
+        let mut guest = launch(&log);
         let marker = "rootsrv: encrypted filesrv refused TPM-backed startup; no root granted";
         let serial = wait_for_serial(
             &mut guest.child,
@@ -416,8 +541,9 @@ fn run(unseal: bool) {
                 marker,
             ],
         );
+        assert_eq!(measurements(&serial, signed).values, policy.observed.values);
         assert!(!serial.contains("TPM-backed anchor authorized a fresh filesrv root"));
     }
     assert_eq!(fs::read(image).unwrap(), before);
-    assert_eq!(fixture.commitment(&initrd, &pcr), latest);
+    assert_eq!(fixture.commitment(&policy), latest);
 }
