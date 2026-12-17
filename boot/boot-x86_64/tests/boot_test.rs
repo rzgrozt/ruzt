@@ -64,6 +64,7 @@ fn test_bios_starts_secondary_cpus_and_delivers_ipis() {
             "SMP TLB shootdown replaced a translation cached on every secondary",
             "SMP TLB shootdown reclaimed page tables active on the secondaries",
             "SMP scheduler migrated a saved worker and reaped all worker stacks",
+            "SMP worker preserved its x87, XMM0, XMM15 and MXCSR state across migration",
             "SMP heap released a CPU-local allocation after migration",
             "SMP IPC registered a waiter and completed a cross-CPU rendezvous",
             "SMP LAPIC probe distinguished pending and idle boot CPU vectors",
@@ -166,6 +167,7 @@ fn test_uefi_boots_user_services_with_a_randomized_kernel() {
                 "SMP TLB shootdown replaced a translation cached on every secondary",
                 "SMP TLB shootdown reclaimed page tables active on the secondaries",
                 "SMP scheduler migrated a saved worker and reaped all worker stacks",
+                "SMP worker preserved its x87, XMM0, XMM15 and MXCSR state across migration",
                 "SMP heap released a CPU-local allocation after migration",
                 "SMP IPC registered a waiter and completed a cross-CPU rendezvous",
                 "SMP LAPIC probe distinguished pending and idle boot CPU vectors",
@@ -369,6 +371,7 @@ fn test_cet_under_kvm_smp() {
         &[
             "SMP initialized 3 secondary CPUs",
             "SMP scheduler migrated a saved worker and reaped all worker stacks",
+            "SMP worker preserved its x87, XMM0, XMM15 and MXCSR state across migration",
             "SMP user IPC crossed CPUs",
             "rootsrv: console write acknowledged over IPC",
         ],

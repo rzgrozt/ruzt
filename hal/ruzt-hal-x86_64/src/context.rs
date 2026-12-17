@@ -141,6 +141,23 @@ pub unsafe extern "C" fn switch(
 
 #[cfg(test)]
 mod tests {
+    use super::FpState;
+
+    #[test]
+    fn fresh_fp_context_is_aligned_with_only_reset_controls_set() {
+        assert_eq!(size_of::<FpState>(), 512);
+        assert_eq!(align_of::<FpState>(), 16);
+        let bytes = FpState::default().0;
+        assert_eq!(u16::from_le_bytes(bytes[..2].try_into().unwrap()), 0x037f);
+        assert_eq!(
+            u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+            0x1f80
+        );
+        // The status and abridged x87 tag word are reset, and there is no
+        // saved instruction address, x87/MMX or XMM register payload.
+        assert!(bytes[2..24].iter().chain(&bytes[28..]).all(|&b| b == 0));
+    }
+
     fn entry() -> ! {
         panic!("test entry should never run")
     }
