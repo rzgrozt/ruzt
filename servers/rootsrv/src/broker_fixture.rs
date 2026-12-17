@@ -18,7 +18,12 @@ const PROGRAM: u8 = 4;
 const STATUS: u8 = 5;
 const MEM: u8 = 6;
 const CUSTODY: u8 = 7;
-const BROKER_READY: u64 = 9;
+const BROKER_READY: u64 = ruzt_abi::trust::BROKER_READY;
+const PCR_MASK: [u8; 3] = if cfg!(feature = "qemu-sealed-uefi-policy-test") {
+    [0x90, 2, 0] // SHA-256 firmware/signature/archive measurements: PCR4/7/9.
+} else {
+    [0, 2, 0] // Explicitly test-only, legacy BIOS PCR9.
+};
 
 fn slot(index: u8) -> u64 {
     cptr_path(&[TABLE as u8, index]).unwrap()
@@ -75,7 +80,7 @@ fn provision_custody() -> Result<[u8; 16], ErrorCode> {
     input[8..24].copy_from_slice(&volume);
     input[24] = 1;
     input[25..29].copy_from_slice(&HANDLE.to_le_bytes());
-    input[29..32].copy_from_slice(&[0, 2, 0]);
+    input[29..32].copy_from_slice(&PCR_MASK);
     input[32..34].copy_from_slice(&(PASS.len() as u16).to_le_bytes());
     input[34..234].copy_from_slice(header.as_ref());
     input[234..234 + PASS.len()].copy_from_slice(PASS);
@@ -168,7 +173,7 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     ipc::open_boot_program(ROOTSRV_BOOT_PROGRAMS, "trustd", slot(PROGRAM))?;
     let mut config = [0u8; 23];
     config[..4].copy_from_slice(&0x0150_0020u32.to_le_bytes());
-    config[4..7].copy_from_slice(&[0, 2, 0]); // SHA256 PCR9 BIOS in this isolated fixture.
+    config[4..7].copy_from_slice(&PCR_MASK);
     config[7..].copy_from_slice(&volume);
     ipc::write_frame(slot(CONFIG), 0, &config)?;
     let rw = CapRights::READ.union(CapRights::WRITE);
