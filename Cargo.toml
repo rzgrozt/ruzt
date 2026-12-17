@@ -14,6 +14,7 @@ members = [
     "crates/ruzt-virtio",
     "crates/ruzt-fs",
     "crates/ruzt-volume",
+    "crates/ruzt-seal",
     "tools/ruzt-image",
     "crates/ruzt-fs-protocol",
     "crates/ruzt-fs-client",
