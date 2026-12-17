@@ -23,6 +23,8 @@ mod smp;
 mod transaction;
 #[cfg(feature = "qemu-tpm-test")]
 mod tpm_fixture;
+#[cfg(feature = "platform-tpm")]
+mod platform_tpm;
 mod pti;
 pub mod serial;
 pub mod vga;
@@ -135,6 +137,8 @@ pub fn main(boot_info: &'static mut BootInfo) -> ! {
     mm::heap::smoke_test();
 
     apic::init(boot_info);
+    #[cfg(feature = "platform-tpm")]
+    platform_tpm::init(boot_info);
     #[cfg(feature = "qemu-tpm-test")]
     tpm_fixture::verify(boot_info);
     smp::start(startup);

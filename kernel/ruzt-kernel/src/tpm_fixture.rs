@@ -1,14 +1,11 @@
 //! Opt-in Q35/swtpm verification, not a TPM service or authorization API.
-use ruzt_hal::boot::{BootInfo, FirmwareTables, MemoryRegionKind};
-use ruzt_hal_x86_64::mapper;
+use ruzt_hal::boot::BootInfo;
 use sha2::{Digest, Sha256};
 
-const BASE: u64 = 0xfed4_0000; // Q35 TIS locality 0 only; no PPI access.
 const ACCESS: usize = 0x0000;
 const STS: usize = 0x0018;
 const FIFO: usize = 0x0024;
 const DID_VID: usize = 0x0f00;
-const PAGE: u64 = 4096;
 const ACCESS_VALID: u8 = 0x80;
 const ACTIVE_LOCALITY: u8 = 0x20;
 const REQUEST_USE: u8 = 0x02;
@@ -17,7 +14,6 @@ const COMMAND_READY: u32 = 0x40;
 const SEND: u8 = 0x20;
 const DATA_AVAILABLE: u32 = 0x10;
 const EXPECT: u32 = 0x08;
-const TPM2_FIFO: u32 = 6;
 const LIMIT: usize = 1 << 20;
 const SHA256_BANK: u16 = 0x000b;
 const FIXTURE_PCR: u32 = 9;
@@ -129,38 +125,9 @@ fn until<T>(mut f: impl FnMut() -> Option<T>) -> Result<T> {
     Err(Error::Timeout)
 }
 
-fn open(boot: &BootInfo) -> Result<Locality> {
-    let FirmwareTables::Acpi { rsdp_addr } = boot.firmware_tables else {
-        return Err(Error::Platform);
-    };
-    let tpm2 = crate::acpi::Firmware::new(boot.memory_map)
-        .find(rsdp_addr.as_u64(), *b"TPM2")
-        .map_err(|_| Error::Platform)?
-        .ok_or(Error::Platform)?;
-    // TPM2 table start-method is part of the validated ACPI table, not guessed from MMIO.
-    if tpm2.get(48..52) != Some(&TPM2_FIFO.to_le_bytes())
-        || boot.memory_map.iter().any(|region| {
-            BASE < region.end.as_u64()
-                && region.start.as_u64() < BASE + PAGE
-                && !matches!(
-                    region.kind,
-                    MemoryRegionKind::Reserved | MemoryRegionKind::Mmio
-                )
-        })
-        || crate::iommu::overlaps_mmio(BASE, BASE + PAGE)
-        || crate::apic::overlaps_mmio(BASE, BASE + PAGE)
-    {
-        return Err(Error::Platform);
-    }
-    let alias = mapper::with_mapper(|mapper| {
-        let addr = mapper.physmap_alias(BASE, PAGE).ok_or(Error::Platform)?;
-        #[allow(unsafe_code)]
-        // SAFETY: The feature is a Q35-only boot fixture. ACPI advertises TIS;
-        // the reserved platform page has no user mapping or second owner.
-        unsafe { mapper.make_device_physmap_uncached(BASE, PAGE) }.map_err(|_| Error::Platform)?;
-        Ok(addr)
-    })?;
-    let locality = Locality(alias.as_u64() as usize);
+fn open() -> Result<Locality> {
+    let alias = crate::platform_tpm::alias().ok_or(Error::Platform)?;
+    let locality = Locality(alias);
     let vendor = locality.read32(DID_VID);
     if vendor == 0 || vendor == u32::MAX || locality.read8(ACCESS) == u8::MAX {
         core::mem::forget(locality); // No asserted local interface: do not write.
@@ -252,7 +219,7 @@ fn pcr_extend(locality: &Locality, digest: &[u8; 32]) -> Result<()> {
 
 pub(crate) fn verify(boot: &BootInfo) {
     let run = || {
-        let locality = open(boot)?;
+        let locality = open()?;
         random(&locality)?;
         let before = pcr_read(&locality)?;
         // The test has no authenticated loader. Bind the exact fixture initrd; no trusted

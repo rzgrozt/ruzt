@@ -72,6 +72,16 @@ pub(super) fn root_space(console_image: &'static [u8]) -> CSpace {
         },
         CapRights::READ.union(CapRights::GRANT),
     );
+    #[cfg(feature = "platform-tpm")]
+    if crate::platform_tpm::ready() {
+        let locality = object::allocate_tpm_locality().expect("register reserved platform TPM locality");
+        grant(
+            &mut rootsrv,
+            ruzt_abi::trust::BOOT_TPM_LOCALITY,
+            CapType::Mmio(locality.0),
+            CapRights::READ.union(CapRights::WRITE).union(CapRights::GRANT),
+        );
+    }
     if cfg!(feature = "qemu-rootsrv-test") {
         grant(
             &mut rootsrv,

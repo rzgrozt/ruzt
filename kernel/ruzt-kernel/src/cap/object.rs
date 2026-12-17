@@ -98,10 +98,10 @@ pub enum KernelObject {
         /// Interrupt-table regions reserved for this lease.
         msix: Option<crate::pci::MsixResources>,
     },
-    /// A page-aligned portion of a PCI memory BAR.
+    /// A page-aligned device range. The only non-PCI object is the boot TPM locality.
     Mmio {
-        /// Holds the device lease even when the original device cap is deleted.
-        device: KObjectId,
+        /// The PCI device lease, if the aperture is not reserved for the lifetime of boot.
+        device: Option<KObjectId>,
         /// Physical register range.
         range: MemoryBar,
     },
@@ -184,6 +184,13 @@ pub fn init() {
 /// Allocate a kernel object and return its generation-qualified identity.
 pub fn allocate(cap_type: CapType) -> Result<KObjectId, ErrorCode> {
     allocate_with(|| kernel_object_from_cap_type(cap_type))
+}
+
+#[cfg(feature = "platform-tpm")]
+pub(crate) fn allocate_tpm_locality() -> Result<KObjectId, ErrorCode> {
+    let range = crate::platform_tpm::range().ok_or(ErrorCode::NotFound)?;
+    // This range is permanently firmware-reserved and cannot be issued through a PCI BAR.
+    allocate_with(|| Ok(KernelObject::Mmio { device: None, range }))
 }
 
 pub(crate) fn allocate_program(
@@ -309,7 +316,7 @@ pub(super) fn allocate_mmio(
         .checked_add(1)
         .ok_or(ErrorCode::NoMemory)?;
     let entry = &mut table[id.index()];
-    entry.object = Some(KernelObject::Mmio { device, range });
+    entry.object = Some(KernelObject::Mmio { device: Some(device), range });
     entry.generation += 1;
     Ok(id)
 }
@@ -773,7 +780,7 @@ fn destroy(object: KernelObject, backing: Option<UntypedAllocation>) {
                 crate::serial_println!("PCI device lease remains pinned after interrupt teardown failed");
             }
         }
-        KernelObject::Mmio { device, .. } => {
+        KernelObject::Mmio { device: Some(device), .. } => {
             release(device);
         }
         _ => {}

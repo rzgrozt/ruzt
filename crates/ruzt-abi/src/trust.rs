@@ -8,6 +8,9 @@
 use crate::{ErrorCode, IpcMessage};
 use core::num::NonZeroU64;
 
+/// Optional slot granted only to the trusted boot supervisor for the TPM TIS locality-0 lease.
+pub const BOOT_TPM_LOCALITY: u64 = 50;
+
 /// Client request (empty; no transferred caps).
 pub const GET_ANCHOR: u64 = 1;
 /// Client request (empty; consumes the already bound frame's first 97 bytes).
