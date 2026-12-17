@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
+qemu-unlock-memory-test = []
 qemu-pci-intx-test = []
 qemu-boot-programs-test = []
 qemu-pcid-test = []
@@ -23,3 +24,17 @@ ruzt-driver-sdk = { path = "../../crates/ruzt-driver-sdk" }
 ruzt-runtime = { path = "../../crates/ruzt-runtime" }
 ruzt-abi = { path = "../../crates/ruzt-abi" }
 ruzt-ipc = { path = "../../crates/ruzt-ipc" }
+
+[[bin]]
+name = "rootsrv-budget-probe"
+path = "src/bin/budget_probe.rs"
+required-features = ["qemu-unlock-memory-test"]
+test = false
+bench = false
+
+[[bin]]
+name = "budget-worker"
+path = "src/bin/budget_worker.rs"
+required-features = ["qemu-unlock-memory-test"]
+test = false
+bench = false
