@@ -10,6 +10,7 @@
 
 pub mod pci;
 pub mod block;
+pub mod display;
 
 /// x86_64 `syscall` instruction trap number.
 ///

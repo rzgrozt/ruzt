@@ -21,7 +21,13 @@ pub extern "C" fn _start() -> ! {
 }
 
 fn main() -> ! {
-    let mut device = hardware::initialize().expect("initialize isolated VirtIO block device");
+    let mut device = {
+        let (transport, arena) =
+            ruzt_driver_sdk::virtio::open(block::DEVICE, block::MEMORY, 2, 13, 8)
+                .expect("map isolated block device");
+        ruzt_virtio::block::Block::new(transport, arena)
+            .expect("initialize isolated VirtIO block device")
+    };
     debug_print(format_args!(
         "virtioblkd: modern block queue ready, sectors={} read_only={} flush={}\n",
         device.sectors(),
@@ -50,7 +56,7 @@ fn main() -> ! {
             let mut reply = block::response(block::OK);
             reply.cap_count = 1;
             reply.caps[0] = ruzt_abi::CapTransferSlot {
-                cptr: hardware::DMA,
+                cptr: ruzt_driver_sdk::virtio::DMA,
                 rights: ruzt_abi::CapRights::READ,
                 badge: 0,
             };
@@ -146,11 +152,14 @@ fn main() -> ! {
                                         }
                                         // A completion can race with entering the wait.
                                         // Kernel IRQ notifications preserve that arrival.
-                                        match ruzt_ipc::wait_any_until(&[hardware::IRQ], deadline) {
-                                            Ok(_) => {
-                                                ruzt_driver_sdk::acknowledge_irq(hardware::IRQ)
-                                                    .expect("re-arm block IRQ")
-                                            }
+                                        match ruzt_ipc::wait_any_until(
+                                            &[ruzt_driver_sdk::virtio::IRQ],
+                                            deadline,
+                                        ) {
+                                            Ok(_) => ruzt_driver_sdk::acknowledge_irq(
+                                                ruzt_driver_sdk::virtio::IRQ,
+                                            )
+                                            .expect("re-arm block IRQ"),
                                             Err(ErrorCode::TimedOut) => {}
                                             Err(error) => panic!("block IRQ failed: {error:?}"),
                                         }

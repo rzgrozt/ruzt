@@ -6,3 +6,4 @@ edition = "2021"
 [dependencies]
 ruzt-abi = { path = "../ruzt-abi" }
 ruzt-runtime = { path = "../ruzt-runtime" }
+ruzt-virtio = { path = "../ruzt-virtio" }

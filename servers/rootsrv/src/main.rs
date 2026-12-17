@@ -3,6 +3,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "qemu-gpu-test")]
+mod display_service;
 mod block_service;
 mod file_service;
 mod pci_service;
@@ -958,6 +960,8 @@ fn main() -> ! {
     check_cspace();
     check_anonymous_memory();
     check_heap_growth();
+    #[cfg(feature = "qemu-gpu-test")]
+    display_service::verify_gpu().expect("supervise GPU fixture");
     block_service::start().expect("start native block service");
     file_service::start().expect("start native filesystem service");
 
