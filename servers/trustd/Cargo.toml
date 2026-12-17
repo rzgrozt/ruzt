@@ -12,7 +12,7 @@ ruzt-abi = { path = "../../crates/ruzt-abi" }
 ruzt-driver-sdk = { path = "../../crates/ruzt-driver-sdk" }
 ruzt-ipc = { path = "../../crates/ruzt-ipc" }
 ruzt-runtime = { path = "../../crates/ruzt-runtime" }
-zeroize = { version = "1.9", default-features = false }
+ruzt-tpm2 = { path = "../../crates/ruzt-tpm2" }
 
 [[bin]]
 name = "trustd"

@@ -1,0 +1,11 @@
+[package]
+name = "ruzt-tpm2"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ruzt-abi = { path = "../ruzt-abi" }
+ruzt-driver-sdk = { path = "../ruzt-driver-sdk" }
+ruzt-runtime = { path = "../ruzt-runtime" }
+zeroize = { version = "1.9", default-features = false }

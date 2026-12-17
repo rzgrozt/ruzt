@@ -1,0 +1,22 @@
+[package]
+name = "unlockd"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+fixture-pcr9 = []
+
+[dependencies]
+ruzt-abi = { path = "../../crates/ruzt-abi" }
+ruzt-driver-sdk = { path = "../../crates/ruzt-driver-sdk" }
+ruzt-ipc = { path = "../../crates/ruzt-ipc" }
+ruzt-runtime = { path = "../../crates/ruzt-runtime" }
+ruzt-seal = { path = "../../crates/ruzt-seal", features = ["trusted-handoff"] }
+ruzt-tpm2 = { path = "../../crates/ruzt-tpm2" }
+zeroize = { version = "1.9", default-features = false }
+
+[[bin]]
+name = "unlockd"
+test = false
+bench = false

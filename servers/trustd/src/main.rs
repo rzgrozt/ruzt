@@ -1,7 +1,7 @@
 //! Volume-scoped userspace broker for a pre-provisioned PCR-policy TPM2 NV index.
 #![no_std]
 #![no_main]
-mod tpm;
+use ruzt_tpm2 as tpm;
 
 use ruzt_abi::{
     trust::{

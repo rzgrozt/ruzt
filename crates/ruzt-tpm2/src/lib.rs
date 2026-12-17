@@ -1,3 +1,6 @@
+//! Bounded TIS locality access for boot-authorized trust services. No raw command ABI.
+#![no_std]
+
 const ACCESS: usize = 0x0000;
 const STS: usize = 0x0018;
 const FIFO: usize = 0x0024;
@@ -13,19 +16,19 @@ const LIMIT: usize = 1 << 20;
 const SHA256_BANK: u16 = 0x000b;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Error {
+pub enum Error {
     Transport,
     Timeout,
     Protocol,
     Tpm(u32),
 }
-pub(crate) type Result<T> = core::result::Result<T, Error>;
+pub type Result<T> = core::result::Result<T, Error>;
 use ruzt_driver_sdk::MmioRegion;
 use zeroize::Zeroizing;
 
-pub(crate) struct Locality(MmioRegion, bool);
+pub struct Locality(MmioRegion, bool);
 impl Locality {
-    pub(crate) fn acquire(regs: MmioRegion) -> Result<Self> {
+    pub fn acquire(regs: MmioRegion) -> Result<Self> {
         let mut loc = Self(regs, false);
         until(|| (loc.read8(ACCESS).ok()? & ACCESS_VALID != 0).then_some(()))?;
         loc.write8(ACCESS, REQUEST_USE)?;
@@ -132,10 +135,10 @@ const NO_SESSIONS: u16 = 0x8001;
 const SESSIONS: u16 = 0x8002;
 const TPM_NONE: u32 = 0x4000_0007;
 const ROOT_BYTES: usize = ruzt_abi::trust::COMMITMENT_BYTES;
-type AnchorBytes = [u8; ROOT_BYTES];
+pub type AnchorBytes = [u8; ROOT_BYTES];
 
 /// Provisioned application NV pages only, not arbitrary TPM object access.
-pub(crate) fn allowed_index(index: u32) -> bool {
+pub fn allowed_index(index: u32) -> bool {
     (0x0150_0020..0x0150_0030).contains(&index)
 }
 
@@ -221,7 +224,7 @@ impl Locality {
         Ok(policy)
     }
 
-    pub(crate) fn verify_index(&self, index: u32) -> Result<()> {
+    pub fn verify_index(&self, index: u32) -> Result<()> {
         if !allowed_index(index) {
             return Err(Error::Protocol);
         }
@@ -250,6 +253,33 @@ impl Locality {
         Ok(())
     }
 
+    /// Recover a pre-provisioned platform seed via an actual PCR policy session.
+    /// This is never a user RPC; the process needs delegated hardware locality.
+    pub fn unseal_platform_seed(&self, handle: u32, pcr: [u8; 3]) -> Result<Zeroizing<[u8; 32]>> {
+        if !(0x8100_0020..0x8100_0030).contains(&handle) {
+            return Err(Error::Protocol);
+        }
+        let session = self.policy(pcr)?;
+        let mut parameters = [0u8; 17];
+        parameters[..4].copy_from_slice(&handle.to_be_bytes());
+        parameters[4..8].copy_from_slice(&9u32.to_be_bytes());
+        parameters[8..12].copy_from_slice(&session.handle.to_be_bytes());
+        let mut request = [0u8; 27];
+        command(SESSIONS, 0x15e, &mut request, &parameters);
+        let mut response = Zeroizing::new([0u8; 256]);
+        let raw = self.run(&request, &mut response)?;
+        if code(raw)? != SESSIONS
+            || field::<4>(raw, 10)? != 34u32.to_be_bytes()
+            || field::<2>(raw, 14)? != 32u16.to_be_bytes()
+        {
+            return Err(Error::Protocol);
+        }
+        check_auth_response(raw, 48)?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        seed.copy_from_slice(raw.get(16..48).ok_or(Error::Protocol)?);
+        Ok(seed)
+    }
+
     fn auth_params(index: u32, session: u32, buf: &mut [u8]) {
         buf[..4].copy_from_slice(&index.to_be_bytes());
         buf[4..8].copy_from_slice(&index.to_be_bytes());
@@ -259,7 +289,10 @@ impl Locality {
         buf[16..21].fill(0);
     }
 
-    pub(crate) fn read_anchor(&self, index: u32, pcr: [u8; 3]) -> Result<AnchorBytes> {
+    pub fn read_anchor(&self, index: u32, pcr: [u8; 3]) -> Result<AnchorBytes> {
+        if !allowed_index(index) {
+            return Err(Error::Protocol);
+        }
         let session = self.policy(pcr)?;
         let mut p = [0u8; 25];
         Self::auth_params(index, session.handle, &mut p);
@@ -279,7 +312,10 @@ impl Locality {
         field(r, 16)
     }
 
-    pub(crate) fn write_anchor(&self, index: u32, pcr: [u8; 3], value: &AnchorBytes) -> Result<()> {
+    pub fn write_anchor(&self, index: u32, pcr: [u8; 3], value: &AnchorBytes) -> Result<()> {
+        if !allowed_index(index) {
+            return Err(Error::Protocol);
+        }
         let session = self.policy(pcr)?;
         let mut p = [0u8; 25 + ROOT_BYTES];
         Self::auth_params(index, session.handle, &mut p);
