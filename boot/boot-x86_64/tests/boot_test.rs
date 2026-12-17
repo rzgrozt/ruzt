@@ -455,6 +455,7 @@ fn verify_user_preemption(devices: &[&str], require_cet: bool) {
 #[derive(Clone, Copy)]
 enum Services {
     None,
+    NormalHardware,
     Console,
     PciInterruptConsole,
     CpuBoundConsole,
@@ -468,6 +469,134 @@ enum Services {
     VolumeConsole,
     RecoverVolumeConsole,
     MountedVolume,
+}
+
+#[test]
+fn test_normal_virtio_gpu_boot_and_ps2_fallback_on_bios_and_uefi() {
+    let temp = tempfile::tempdir().unwrap();
+    for uefi in [false, true] {
+        let dir = temp.path().join(if uefi { "uefi" } else { "bios" });
+        std::fs::create_dir(&dir).unwrap();
+        let disk = build_firmware_image(&dir, "", Services::NormalHardware, uefi);
+        let serial_path = dir.join("serial.log");
+        let mut devices = vec![
+            "-machine",
+            "q35",
+            "-cpu",
+            "max",
+            "-vga",
+            "std",
+            "-device",
+            boot_x86_64::IOMMU_DEVICE,
+            "-device",
+            boot_x86_64::GPU_DEVICE,
+        ];
+        let firmware = uefi.then(|| {
+            let (code, vars) = ovmf_firmware();
+            boot_x86_64::ovmf_drives(code, vars, &dir.join("vars.fd")).unwrap()
+        });
+        if let Some(firmware) = &firmware {
+            devices.extend(firmware.iter().map(String::as_str));
+        }
+        let mut guest = start_guest_with_devices(&disk, &serial_path, &devices);
+        let serial = wait_for_serial(
+            &mut guest.child,
+            &serial_path,
+            "rootsrv: isolated VirtIO GPU ready at 640x480",
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        assert_markers(&serial, &["virtiogpud: isolated 2D scanout 0 at 640x480"]);
+        assert!(!serial.contains("PANIC:"), "{serial}");
+        let picture = dir.join("normal-gpu.ppm");
+        monitor(
+            &mut guest.child,
+            &format!("screendump \"{}\" ruztgpu 0", picture.display()),
+        );
+        let deadline = Instant::now() + ACTION_TIMEOUT;
+        loop {
+            if let Ok(ppm) = std::fs::read(&picture) {
+                if let Some(screenshot) = ppm::Screenshot::parse(&ppm) {
+                    assert_eq!(screenshot.dimensions(), (640, 480));
+                    assert!(screenshot.region_is(0, 0, 640, 480, [0, 0, 0]));
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "ordinary boot did not produce a GPU frame"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        wait_for_serial(
+            &mut guest.child,
+            &serial_path,
+            "rootsrv: framebuffer tile drawn",
+            Instant::now() + ACTION_TIMEOUT,
+        );
+        monitor(&mut guest.child, "sendkey spc");
+        wait_for_serial(
+            &mut guest.child,
+            &serial_path,
+            "rootsrv: Space key received",
+            Instant::now() + ACTION_TIMEOUT,
+        );
+    }
+}
+
+#[test]
+fn test_normal_virtio_gpu_failure_retires_optional_driver_without_hanging_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let disk = build_firmware_image(temp.path(), "", Services::NormalHardware, false);
+    let serial_path = temp.path().join("serial.log");
+    // The remapper remains present, but the GPU does not advertise the
+    // mandatory VIRTIO_F_ACCESS_PLATFORM bit. Its service must never accept
+    // that configuration merely to light up a display.
+    let no_translation = boot_x86_64::GPU_DEVICE.replace("iommu_platform=on", "iommu_platform=off");
+    let mut guest = start_guest_with_devices(
+        &disk,
+        &serial_path,
+        &[
+            "-machine",
+            "q35",
+            "-cpu",
+            "max",
+            "-vga",
+            "std",
+            "-device",
+            boot_x86_64::IOMMU_DEVICE,
+            "-device",
+            &no_translation,
+        ],
+    );
+    let serial = wait_for_serial(
+        &mut guest.child,
+        &serial_path,
+        "rootsrv: optional VirtIO GPU retired; continuing without it",
+        Instant::now() + BOOT_TIMEOUT,
+    );
+    assert_eq!(
+        serial.matches("reaped user process virtiogpud").count(),
+        2,
+        "{serial}"
+    );
+    assert_eq!(
+        serial
+            .matches("rootsrv: replacing optional VirtIO GPU")
+            .count(),
+        1,
+        "{serial}"
+    );
+    assert!(
+        !serial.contains("rootsrv: isolated VirtIO GPU ready"),
+        "{serial}"
+    );
+    monitor(&mut guest.child, "sendkey spc");
+    wait_for_serial(
+        &mut guest.child,
+        &serial_path,
+        "rootsrv: Space key received",
+        Instant::now() + ACTION_TIMEOUT,
+    );
 }
 
 #[test]
@@ -546,6 +675,104 @@ fn verify_gpu_replacement(uefi: bool) {
     );
 }
 
+
+#[test]
+fn test_normal_input_routes_native_devices_and_preserves_ps2_fallback() {
+    let temp = tempfile::tempdir().expect("create ordinary input test");
+    for uefi in [false, true] {
+        let disk = build_firmware_image(temp.path(), "", Services::NormalHardware, uefi);
+        let drives = uefi.then(|| {
+            let (code, vars) = ovmf_firmware();
+            boot_x86_64::ovmf_drives(code, vars, &temp.path().join("normal-input-ovmf-vars.fd"))
+                .expect("copy input fixture firmware")
+        });
+        let mut base = vec!["-machine", "q35", "-cpu", "max"];
+        if let Some(drives) = &drives {
+            base.extend(drives.iter().map(String::as_str));
+        }
+        let mut native = base.clone();
+        native.extend(["-device", boot_x86_64::IOMMU_DEVICE, "-device", boot_x86_64::GPU_DEVICE]);
+        for device in boot_x86_64::INPUT_DEVICES {
+            native.extend(["-device", device]);
+        }
+        let serial = temp.path().join(format!("input-native-{uefi}.log"));
+        {
+            let mut guest = start_guest_with_devices(&disk, &serial, &native);
+            wait_for_serial(
+                &mut guest.child,
+                &serial,
+                "rootsrv: isolated native keyboard and pointer ready",
+                Instant::now() + BOOT_TIMEOUT,
+            );
+            let deadline = Instant::now() + ACTION_TIMEOUT;
+            for (command, ready) in [
+                ("sendkey spc", "rootsrv: native Space diagnostic activated"),
+                ("mouse_move -4 9", "rootsrv: native pointer motion received"),
+                (
+                    "mouse_button 1",
+                    "rootsrv: native primary-button diagnostic activated",
+                ),
+            ] {
+                monitor(&mut guest.child, command);
+                wait_for_serial(&mut guest.child, &serial, ready, deadline);
+            }
+            let trace = std::fs::read_to_string(&serial).unwrap();
+            assert_markers(
+                &trace,
+                &[
+                    "rootsrv: supervised volatile native filesystem ready",
+                    "rootsrv: isolated VirtIO GPU ready at 640x480",
+                    "rootsrv: isolated native keyboard and pointer ready",
+                    "rootsrv: native Space diagnostic activated",
+                    "rootsrv: native pointer motion received",
+                    "rootsrv: native primary-button diagnostic activated",
+                ],
+            );
+            assert!(
+                !trace.contains("rootsrv: Space key received"),
+                "PS/2 must not duplicate native keyboard actions"
+            );
+            assert!(
+                !trace.contains("native input: Key"),
+                "production input must not trace typed events"
+            );
+            assert!(
+                !trace.contains("input control attenuation"),
+                "this image must not run fixture-only code"
+            );
+            monitor(&mut guest.child, "quit");
+            assert!(guest.child.wait().unwrap().success());
+        }
+
+        // The same binaries fall back without a native keyboard. BIOS also
+        // tests a detected keyboard that cannot acquire translated DMA.
+        let serial = temp.path().join(format!("input-fallback-{uefi}.log"));
+        if !uefi {
+            base.extend(["-device", boot_x86_64::INPUT_DEVICES[0]]);
+        }
+        let mut guest = start_guest_with_devices(&disk, &serial, &base);
+        wait_for_serial(
+            &mut guest.child,
+            &serial,
+            "rootsrv: press Space to test keyboard input",
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        monitor(&mut guest.child, "sendkey spc");
+        let trace = wait_for_serial(
+            &mut guest.child,
+            &serial,
+            "rootsrv: Space key received",
+            Instant::now() + ACTION_TIMEOUT,
+        );
+        if !uefi {
+            assert!(trace.contains("virtioinputd process created"));
+            assert!(trace.contains("user process virtioinputd terminated"));
+        }
+        assert!(!trace.contains("native Space diagnostic activated"));
+        monitor(&mut guest.child, "quit");
+        assert!(guest.child.wait().unwrap().success());
+    }
+}
 
 #[test]
 fn test_isolated_keyboard_and_pointer_deliver_after_a_driver_restart() {
@@ -878,43 +1105,22 @@ fn build_firmware_image(
     assert!(build_dir.is_absolute(), "QEMU build cache must be absolute");
     let debug_dir = build_dir.join("x86_64-unknown-none/debug");
 
-    let programs = match services {
-        Services::None => &[][..],
-        Services::GpuConsole => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv", "virtiogpud"][..],
-        Services::InputConsole => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv", "virtioinputd"][..],
-        Services::FilesystemConsole => &[
-            "rootsrv",
-            "consoled",
-            "pcid",
-            "virtioblkd",
-            "filesrv",
-            "fsprobe",
-        ][..],
-        _ => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv"][..],
-    };
-    if !programs.is_empty() {
+    let mut programs = Vec::new();
+    if !matches!(services, Services::None) {
+        programs.extend_from_slice(boot_x86_64::PROGRAMS);
+        if matches!(services, Services::FilesystemConsole) {
+            programs.push("fsprobe");
+        }
         let mut build = Command::new(env!("CARGO"));
-        build
-            .args([
-                "build",
-                "--locked",
-                "-p",
-                "rootsrv",
-                "-p",
-                "consoled",
-                "-p",
-                "pcid",
-                "-p",
-                "virtioblkd",
-                "-p",
-                "filesrv",
-                "--target",
-                "x86_64-unknown-none",
-                "--target-dir",
-            ])
+        build.args(["build", "--locked", "--target", "x86_64-unknown-none", "--target-dir"])
             .arg(&build_dir)
-            .args(["--features", "rootsrv/qemu-boot-programs-test,rootsrv/qemu-pcid-test,rootsrv/qemu-ipc-badge-test,pcid/qemu-restart-test"])
             .current_dir(workspace.join("servers"));
+        for program in &programs {
+            build.args(["-p", program]);
+        }
+        if !matches!(services, Services::NormalHardware) {
+            build.args(["--features", "rootsrv/qemu-boot-programs-test,rootsrv/qemu-pcid-test,rootsrv/qemu-ipc-badge-test,pcid/qemu-restart-test"]);
+        }
         match services {
             Services::PciInterruptConsole => build.args([
                 "--features",
@@ -926,7 +1132,7 @@ fn build_firmware_image(
             Services::FloatingPointConsole => build.args(["--features", "consoled/qemu-fp-test"]),
             Services::FaultingConsole => build.args(["--features", "consoled/qemu-fault-test"]),
             Services::ExitingConsole => build.args(["--features", "consoled/qemu-exit-test"]),
-            Services::GpuConsole => build.args(["-p","virtiogpud","--features","rootsrv/qemu-gpu-test,virtiogpud/qemu-restart-test"]),
+            Services::GpuConsole => build.args(["--features","rootsrv/qemu-gpu-test,virtiogpud/qemu-restart-test"]),
             Services::BlockConsole => build.args([
                 "--features",
                 "rootsrv/qemu-block-test,virtioblkd/qemu-restart-test",
@@ -944,12 +1150,10 @@ fn build_firmware_image(
                 "rootsrv/qemu-volume-test,filesrv/qemu-volume-test",
             ]),
             Services::InputConsole => build.args([
-                "-p", "virtioinputd", "--features",
+                "--features",
                 "rootsrv/qemu-input-test,virtioinputd/qemu-restart-test",
             ]),
             Services::FilesystemConsole => build.args([
-                "-p",
-                "fsprobe",
                 "--features",
                 "rootsrv/qemu-fs-test,filesrv/qemu-test",
             ]),
@@ -978,9 +1182,9 @@ fn build_firmware_image(
     let disk_image = temp.join("ruzt-test.img");
     let kernel = debug_dir.join("ruzt-kernel");
     if uefi {
-        boot_x86_64::create_uefi_image(&disk_image, &kernel, programs)
+        boot_x86_64::create_uefi_image(&disk_image, &kernel, &programs)
     } else {
-        boot_x86_64::create_image(&disk_image, &kernel, programs)
+        boot_x86_64::create_image(&disk_image, &kernel, &programs)
     }
     .expect("Failed to create disk image");
     disk_image

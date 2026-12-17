@@ -49,12 +49,23 @@ fn union(a: Option<Rect>, b: Rect) -> Rect {
 }
 
 fn main() -> ! {
-    let (t, d) = open(display::DEVICE, display::MEMORY, 16, DMA_BITS, 16).expect("map VirtIO GPU");
-    let end = deadline();
-    let mut screen = Gpu::new(t, d)
-        .expect("negotiate VirtIO GPU")
-        .activate(|| wait_for_irq(end))
-        .expect("activate 2D scanout");
+    let mounted = (|| {
+        let (t, d) = open(display::DEVICE, display::MEMORY, 16, DMA_BITS, 16)?;
+        let end = deadline();
+        let mut screen = Gpu::new(t, d)?.activate(|| wait_for_irq(end))?;
+        let mode = screen.mode();
+        // The kernel zeroes the new arena. Present a known blank frame
+        // before advertising readiness, never the firmware framebuffer.
+        let end = deadline();
+        screen.present(mode.bounds(), || wait_for_irq(end))?;
+        Ok::<_, Error>(screen)
+    })();
+    let mut screen = mounted.unwrap_or_else(|error| {
+        debug_print(format_args!(
+            "virtiogpud: scanout initialization refused: {error:?}\n"
+        ));
+        syscall::exit(1)
+    });
     let mode = screen.mode();
     debug_print(format_args!(
         "virtiogpud: isolated 2D scanout {} at {}x{}\n",

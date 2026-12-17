@@ -170,12 +170,17 @@ all instruction extensions or encrypted-volume readiness.
 Run these commands from the repository root with QEMU's GTK display backend installed.
 
 ```sh
-(cd servers && cargo build --locked --target x86_64-unknown-none -p rootsrv -p consoled -p pcid -p virtioblkd -p filesrv)
+(cd servers && cargo build --locked --target x86_64-unknown-none -p rootsrv -p consoled -p pcid -p virtioblkd -p filesrv -p virtiogpud -p virtioinputd)
 (cd kernel/ruzt-kernel && cargo build --locked)
 cargo run --locked -p boot-x86_64
 ```
 
 QEMU opens a window for the boot screen and streams serial diagnostics to the terminal. With that window focused, press Space to toggle the top-right tile between blue and mint.
+
+For the isolated software-rendered display device, add `--virtio-gpu`. It
+brings up a separate, blank scanout; this is not a desktop environment. Add
+`--virtio-input` to attach a native keyboard and mouse, or `--headless` to run
+without the GTK window. See [display ownership and testing](docs/virtio-gpu.md).
 
 To attach a persistent raw data image through the block service, create a disposable image and pass its path. The launcher selects Q35 with VT-d and a modern VirtIO block device. The normal services query the geometry and establish the shared buffer. They do not format the image. Destructive block fixtures are enabled only by the integration test features.
 

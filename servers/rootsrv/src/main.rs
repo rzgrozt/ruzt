@@ -3,11 +3,9 @@
 
 extern crate alloc;
 
-#[cfg(feature = "qemu-gpu-test")]
 mod display_service;
 mod block_service;
 mod file_service;
-#[cfg(feature = "qemu-input-test")]
 mod input_service;
 mod pci_service;
 mod tile;
@@ -966,6 +964,8 @@ fn main() -> ! {
     display_service::verify_gpu().expect("supervise GPU fixture");
     block_service::start().expect("start native block service");
     file_service::start().expect("start native filesystem service");
+    #[cfg(not(feature = "qemu-gpu-test"))]
+    let mut gpu = display_service::start_normal();
 
     assert_eq!(
         ruzt_driver_sdk::wait_irq(u64::MAX),
@@ -991,28 +991,67 @@ fn main() -> ! {
     if tile.is_some() {
         write_line("rootsrv: framebuffer tile drawn");
     }
+    let mut inputs = input_service::Inputs::start();
+    let mut input_probe = input_service::Probe::default();
+    let mut ps2_first = false;
     write_line("rootsrv: press Space to test keyboard input");
     #[cfg(feature = "qemu-input-test")]
-    input_service::fixture().expect("run native input fixture");
+    inputs.verify().expect("run native input fixture");
     #[cfg(feature = "dev-volume")]
     let mut monitor_filesystem = true;
     #[cfg(feature = "dev-volume")]
     let mut recovery_available = true;
     loop {
-        let peripherals = [ROOTSRV_KEYBOARD_IRQ, ROOTSRV_CONSOLE_REPLY, 0];
-        let peripheral_count = 1 + usize::from(console_is_open);
-        #[cfg(not(feature = "dev-volume"))]
-        let (sources, count) = (peripherals, peripheral_count);
+        let mut sources = [0; ruzt_abi::MAX_WAIT_SOURCES];
+        let mut count = 0;
         #[cfg(feature = "dev-volume")]
-        let (sources, count) = if monitor_filesystem {
-            ([file_service::status_slot(), peripherals[0], peripherals[1]], peripheral_count + 1)
-        } else {
-            (peripherals, peripheral_count)
-        };
+        let filesystem_index = monitor_filesystem.then(|| {
+            let index = count;
+            sources[count] = file_service::status_slot();
+            count += 1;
+            index
+        });
+        #[cfg(not(feature = "qemu-gpu-test"))]
+        let gpu_index = gpu.as_ref().map(|gpu| {
+            let index = count;
+            sources[count] = gpu.status_slot();
+            count += 1;
+            index
+        });
+        let console_index = console_is_open.then(|| {
+            let index = count;
+            sources[count] = ROOTSRV_CONSOLE_REPLY;
+            count += 1;
+            index
+        });
+        let mut native = [0; input_service::MAX];
+        let native_count = inputs.sources(&mut native);
+        // Give each device a chance when IRQ1 and the typed endpoints are
+        // busy simultaneously. Lifecycle work remains higher priority.
+        let ps2_index = if ps2_first { count } else { count + native_count };
+        let input_base = count + usize::from(ps2_first);
+        sources[ps2_index] = ROOTSRV_KEYBOARD_IRQ;
+        sources[input_base..input_base + native_count].copy_from_slice(&native[..native_count]);
+        count += 1 + native_count;
         let event = ruzt_ipc::wait_any(&sources[..count]).expect("wait for supervised events");
+        let index = event.index as usize;
+        #[cfg(not(feature = "qemu-gpu-test"))]
+        if gpu_index == Some(index) && event.kind == WAIT_PROCESS_EXITED {
+            display_service::handle_exit(&mut gpu);
+            continue;
+        }
+        if (input_base..input_base + native_count).contains(&index) {
+            ps2_first = true;
+            if let Some((source, ev)) = inputs.handle(index - input_base, event) {
+                input_probe.accept(source, ev, &mut tile);
+                #[cfg(feature = "qemu-input-test")]
+                debug_print(format_args!("native input: {ev:?}\n"));
+            }
+            continue;
+        }
         match event.kind {
             #[cfg(feature = "dev-volume")]
-            WAIT_PROCESS_EXITED if monitor_filesystem && event.index == 0 => {
+            WAIT_PROCESS_EXITED if filesystem_index == Some(index) => {
                 // Bound automatic recovery even if replacement services repeatedly
                 // fail. Never strand independent input/console behind a retry loop.
                 let recovered = if recovery_available {
@@ -1032,22 +1071,24 @@ fn main() -> ! {
                     file_service::stop_replacement().expect("stop the test replacement");
                 }
             }
-            WAIT_ENDPOINT_CLOSED => console_is_open = false,
-            WAIT_MESSAGE => {}
-            WAIT_IRQ => {
+            WAIT_ENDPOINT_CLOSED if console_index == Some(index) => console_is_open = false,
+            WAIT_MESSAGE if console_index == Some(index) => {}
+            WAIT_IRQ if index == ps2_index => {
+                ps2_first = false;
                 let scancode = ruzt_driver_sdk::read_port_u8(ROOTSRV_KEYBOARD_DATA)
                     .expect("read PS/2 keyboard data");
                 ruzt_driver_sdk::acknowledge_irq(ROOTSRV_KEYBOARD_IRQ)
                     .expect("re-arm PS/2 keyboard IRQ");
-                // The boot firmware configures translated set-1 scancodes.
-                if scancode == 0x39 {
+                // Drain the IRQ even when VirtIO is active, but accept exactly one
+                // keyboard so a mirrored host event cannot trigger two actions.
+                if !inputs.has(ruzt_abi::input::Source::Keyboard) && scancode == 0x39 {
                     if let Some(tile) = &mut tile {
                         tile.toggle();
                     }
                     write_line("rootsrv: Space key received");
                 }
             }
-            kind => panic!("unexpected keyboard loop event {kind}"),
+            kind => panic!("unexpected supervisor event {kind} at index {index}"),
         }
     }
 }
