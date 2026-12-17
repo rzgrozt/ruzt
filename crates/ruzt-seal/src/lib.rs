@@ -123,6 +123,26 @@ impl MasterKey {
             wrapped,
         ))
     }
+    /// V1 volume file keys: domain-separated keyed BLAKE2b-512, without
+    /// reusable object identifiers or an external counter. This does not
+    /// replace independently generated keys in the wrapped-key format.
+    pub fn derive_volume_file_key(&self, object: NonZeroU64) -> FileKey {
+        use blake2::digest::{KeyInit as BlakeKeyInit, Mac as BlakeMac};
+        let mut prf = <blake2::Blake2bMac512 as BlakeKeyInit>::new_from_slice(self.key.as_ref())
+            .expect("64-byte BLAKE2b key");
+        BlakeMac::update(&mut prf, b"RuztFS v1 derived object key\0");
+        BlakeMac::update(&mut prf, &self.id);
+        BlakeMac::update(&mut prf, &object.get().to_le_bytes());
+        let mut derived = BlakeMac::finalize(prf).into_bytes();
+        let mut key = Zeroizing::new([0; KEY]);
+        key.copy_from_slice(&derived);
+        derived.as_mut_slice().zeroize();
+        FileKey {
+            volume: self.id,
+            object,
+            key,
+        }
+    }
     pub fn open_file_key(&self, object: NonZeroU64, wrapped: &[u8]) -> Result<FileKey, Error> {
         let key = unwrap(
             &self.key,

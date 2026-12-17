@@ -20,6 +20,7 @@ use ruzt_fs::{Limits, MemoryStore};
 use sha2::{Digest, Sha256};
 
 mod extent;
+pub mod sealed;
 #[cfg(test)]
 mod tests;
 

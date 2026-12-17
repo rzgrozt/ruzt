@@ -878,6 +878,7 @@ dependencies = [
  "aes",
  "aes-siv",
  "argon2",
+ "blake2",
  "cmac",
  "rand_core 0.9.5",
  "zeroize",
@@ -906,8 +907,11 @@ dependencies = [
 name = "ruzt-volume"
 version = "0.1.0"
 dependencies = [
+ "rand_core 0.9.5",
  "ruzt-fs",
+ "ruzt-seal",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
