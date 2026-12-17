@@ -175,12 +175,12 @@ fn random(locality: &Locality) -> Result<()> {
     Ok(())
 }
 
-fn pcr_read(locality: &Locality) -> Result<[u8; 32]> {
+fn pcr_read(locality: &Locality, pcr: u32) -> Result<[u8; 32]> {
     let mut selection = [0u8; 10];
     selection[..4].copy_from_slice(&1u32.to_be_bytes()); // one TPM2 PCR selection
     selection[4..6].copy_from_slice(&SHA256_BANK.to_be_bytes());
     selection[6] = 3;
-    selection[7 + (FIXTURE_PCR / 8) as usize] = 1 << (FIXTURE_PCR % 8);
+    selection[7 + (pcr / 8) as usize] = 1 << (pcr % 8);
     let mut cmd = [0u8; 20];
     command(0x8001, 0x17e, &mut cmd, &selection)?;
     let mut response = [0u8; 256];
@@ -221,7 +221,16 @@ pub(crate) fn verify(boot: &BootInfo) {
     let run = || {
         let locality = open()?;
         random(&locality)?;
-        let before = pcr_read(&locality)?;
+        #[cfg(feature = "qemu-tpm-read-boot-pcrs")]
+        for index in [4, 7] {
+            let value = pcr_read(&locality, index)?;
+            crate::serial_print!("TPM fixture PCR{index} SHA-256: ");
+            for byte in value {
+                crate::serial_print!("{byte:02x}");
+            }
+            crate::serial_println!();
+        }
+        let before = pcr_read(&locality, FIXTURE_PCR)?;
         // The test has no authenticated loader. Bind the exact fixture initrd; no trusted
         // credential or protection is inferred merely from extending a measured byte string.
         let initrd = boot
@@ -235,7 +244,7 @@ pub(crate) fn verify(boot: &BootInfo) {
             .chain_update(measurement)
             .finalize()
             .into();
-        if pcr_read(&locality)? != expected {
+        if pcr_read(&locality, FIXTURE_PCR)? != expected {
             return Err(Error::Protocol);
         }
         crate::serial_print!("TPM fixture initrd SHA-256: ");
