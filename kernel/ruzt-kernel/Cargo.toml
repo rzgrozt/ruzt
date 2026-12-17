@@ -33,4 +33,8 @@ arch-aarch64 = ["ruzt-hal", "ruzt-hal-aarch64"]
 [[bin]]
 name = "ruzt-kernel"
 path = "src/main.rs"
+# The boot entry point is exercised as a bare-metal image in QEMU.
+# A host test harness would link std against the kernel allocation handler.
+test = false
+bench = false
 
