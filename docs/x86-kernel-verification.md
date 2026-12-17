@@ -18,7 +18,8 @@ transport, measured BIOS boot, two-factor unlock, explicit offline recovery
 at the trust boundary, and native encrypted filesystem commit/reboot/rollback
 and controlled same-boot remount after an ambiguous client reply. This option
 requires swtpm, tpm2-tools, GNU strip and OVMF. Use `--signed-tpm` for the
-additional measured Secure Boot storage fixture using PCR4/7/9; see the
+additional measured Secure Boot storage fixtures using PCR4/7/9, including
+default services with a detached signed enrollment. See the
 [authenticated UEFI](authenticated-uefi.md) page for signing prerequisites,
 the standalone firmware negative tests and provisioning limits. All these
 fixtures use a disposable TPM and temporary disk images, never a physical
