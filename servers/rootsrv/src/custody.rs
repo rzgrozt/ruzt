@@ -145,6 +145,10 @@ impl MountGrants {
     }
 }
 impl AdmittedBroker {
+    pub fn observed_commitment(&self) -> Commitment {
+        self.observed.commitment()
+    }
+
     pub fn take_mount_grants(&mut self) -> Result<MountGrants, ErrorCode> {
         if self.handed_off {
             return Err(ErrorCode::InvalidCap);

@@ -2,6 +2,8 @@
 //! disposable secret passed via this fixture belongs to a new test image.
 #[path = "tpm_remount.rs"]
 mod remount;
+#[path = "tpm_strict_reentry.rs"]
+mod strict_reentry;
 
 use super::*;
 use std::{fs, thread};
@@ -364,11 +366,13 @@ enum SignedMode {
     None,
     Fixture,
     Strict,
+    StrictReentry,
 }
 
 fn run(unseal: bool, mode: SignedMode) {
     let signed = mode != SignedMode::None;
-    let strict = mode == SignedMode::Strict;
+    let strict = matches!(mode, SignedMode::Strict | SignedMode::StrictReentry);
+    let reentry = mode == SignedMode::StrictReentry;
     let admitted_root = if strict {
         "rootsrv: verified enrollment and active TPM commitment authorized sealed filesrv"
     } else {
@@ -407,10 +411,10 @@ fn run(unseal: bool, mode: SignedMode) {
         secure = Some(with_guest_artifacts(
             temp.path(),
             "qemu-rootsrv-test,qemu-tpm-read-boot-pcrs,unlock-memory",
-            if strict {
-                Services::TpmStrictSignedVolumeConsole
-            } else {
-                Services::TpmSignedVolumeConsole
+            match mode {
+                SignedMode::StrictReentry => Services::TpmStrictReentryVolumeConsole,
+                SignedMode::Strict => Services::TpmStrictSignedVolumeConsole,
+                _ => Services::TpmSignedVolumeConsole,
             },
             |target, kernel, programs| {
                 secure_ovmf::SecureOvmf::build(temp.path(), target, kernel, programs)
@@ -570,15 +574,17 @@ fn run(unseal: bool, mode: SignedMode) {
             detached_enrollment::get(&image, sealed::PHYSICAL_BLOCKS),
             [0; detached_enrollment::BLOCK_BYTES]
         );
-        verify_refused("strict-missing-enrollment.log");
-        let mut bad = record;
-        bad[ruzt_enrollment::RECORD_BYTES - 1] ^= 1;
-        detached_enrollment::put(
-            &image,
-            sealed::PHYSICAL_BLOCKS,
-            &detached_enrollment::wrap(bad),
-        );
-        verify_refused("strict-corrupt-enrollment.log");
+        if !reentry {
+            verify_refused("strict-missing-enrollment.log");
+            let mut bad = record;
+            bad[ruzt_enrollment::RECORD_BYTES - 1] ^= 1;
+            detached_enrollment::put(
+                &image,
+                sealed::PHYSICAL_BLOCKS,
+                &detached_enrollment::wrap(bad),
+            );
+            verify_refused("strict-corrupt-enrollment.log");
+        }
         let valid = detached_enrollment::wrap(record);
         detached_enrollment::put(&image, sealed::PHYSICAL_BLOCKS, &valid);
         // Retain the valid authority record for the stale-volume trial so
@@ -589,6 +595,10 @@ fn run(unseal: bool, mode: SignedMode) {
         [0; detached_enrollment::BLOCK_BYTES]
     };
 
+    if reentry {
+        strict_reentry::verify(&fixture, &policy, &image, &unlock, &public_block, launch);
+        return;
+    }
     {
         let _tpm = fixture.start(false);
         let log = temp.path().join("tpm-cut.log");

@@ -993,6 +993,15 @@ pub(super) fn verify_sealed_volume() -> Result<(), ErrorCode> {
                 .status,
             Status::Ok
         );
+        #[cfg(feature = "qemu-strict-storage-reentry-test")]
+        {
+            let retained_old_root = slot(27);
+            ruzt_ipc::move_cap(slot(ROOT), retained_old_root)?;
+            let info = client()
+                .call(retained_old_root, Request::new(Op::Info), b"", None)?
+                .response;
+            assert_eq!(info.info.unwrap().id.0, 1);
+        }
         let mut arm = Request::new(Op::Info).message();
         arm.label = if cfg!(feature = "qemu-sealed-broker-remount-test") {
             ruzt_fs_protocol::TEST_CUT_AFTER_ANCHOR
@@ -1091,6 +1100,14 @@ pub(super) fn verify_reopened_brokered() -> Result<(), ErrorCode> {
         ruzt_ipc::send_until(slot(MEMO), &IpcMessage::default(), 0),
         Err(ErrorCode::InvalidCap)
     );
+    #[cfg(feature = "qemu-strict-storage-reentry-test")]
+    {
+        assert_eq!(
+            ruzt_ipc::send_until(slot(27), &IpcMessage::default(), 0),
+            Err(ErrorCode::InvalidCap)
+        );
+        super::write_line("rootsrv: old filesystem root capability rejected after strict reentry");
+    }
     let project = b"Private project";
     let memo = b"private-memo.md";
     assert_eq!(

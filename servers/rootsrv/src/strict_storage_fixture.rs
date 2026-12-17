@@ -4,7 +4,7 @@
 use core::num::NonZeroU64;
 use rootsrv::custody::{FreshCredentialFrame, UnlockMode};
 use ruzt_abi::{trust, ErrorCode};
-use ruzt_enrollment::{verify_detached, Scope};
+use ruzt_enrollment::{verify_detached, Scope, VerifiedEnrollment};
 
 const FRAME_SLOT: u64 = 59;
 const ENVELOPE_BYTES: usize = ruzt_enrollment::RECORD_BYTES;
@@ -27,7 +27,7 @@ fn public_hex<const N: usize>(ascii: Option<&str>) -> Result<[u8; N], ErrorCode>
     Ok(bytes)
 }
 
-pub(super) fn start() -> Result<(), ErrorCode> {
+fn fresh_fixture_authorization() -> Result<(VerifiedEnrollment, FreshCredentialFrame), ErrorCode> {
     let pinned = public_hex::<32>(option_env!("RUZT_QEMU_ENROLLMENT_PUBLIC"))?;
     let realm = public_hex::<16>(option_env!("RUZT_QEMU_ENROLLMENT_REALM"))?;
     let header = public_hex::<200>(option_env!("RUZT_QEMU_TPM_UNLOCK_HEADER"))?;
@@ -65,9 +65,33 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     frame[34..234].copy_from_slice(&header);
     frame[234..234 + TEST_PASSPHRASE.len()].copy_from_slice(TEST_PASSPHRASE);
     ruzt_ipc::write_frame(input.writer().cptr, 0, &frame)?;
-    let _active = super::authorized_mount::start(&verified, input)?;
+    Ok((verified, input))
+}
+
+pub(super) fn start() -> Result<(), ErrorCode> {
+    let (verified, input) = fresh_fixture_authorization()?;
+    let active = super::authorized_mount::start(&verified, input)?;
     super::write_line(
         "rootsrv: verified enrollment and active TPM commitment authorized sealed filesrv",
     );
-    super::file_service::verify_sealed_volume()
+    super::file_service::verify_sealed_volume()?;
+    #[cfg(feature = "qemu-strict-storage-reentry-test")]
+    {
+        assert_eq!(active.initial_commitment().sequence.get(), 1);
+        let retired = active.retire_after_exit()?;
+        super::write_line(
+            "rootsrv: strict sealed session retired; requiring renewed enrollment and credential",
+        );
+        // Re-read and re-verify the external envelope after block-session
+        // rotation. Do not reuse even the previous host-approved wrapper;
+        // use a newly allocated single-use credential frame.
+        let (fresh_verified, fresh_credential) = fresh_fixture_authorization()?;
+        let fresh = retired.reenter(&fresh_verified, fresh_credential)?;
+        assert_eq!(fresh.initial_commitment().sequence.get(), 8);
+        super::write_line("rootsrv: strict reentry pinned current TPM generation 8");
+        super::file_service::verify_reopened_brokered()?;
+    }
+    #[cfg(not(feature = "qemu-strict-storage-reentry-test"))]
+    let _active = active;
+    Ok(())
 }

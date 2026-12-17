@@ -205,3 +205,21 @@ the reserved final data-image block, independently verifies it with a
 provisioning public key pinned in the EFI payload, and synthesizes only the
 disposable test operator input. That fixture transport is not an ordinary
 login, kernel disk selector, or production provisioning CLI.
+
+The optional strict signed OVMF reentry fixture joins these acceptance gates
+in **one** verified boot. The guest receives a detached public enrollment
+from the data-image suffix, verifies its signature against the pinned
+provisioning key, and uses ordinary strict trustd/unlockd with PCR4/7/9.
+It loses the application ACK after a real TPM commit, retires filesrv and
+its block/broker sessions, and explicitly requires both a new signature
+verification and a fresh input frame. The second strict mount pins TPM
+sequence 8, rejects retained capabilities to the old root and old file,
+and verifies committed version 3 without replay before issuing an
+independent version 4 edit. A host witness checks final sequence 9 and exact
+file bytes while retaining the snapshot. A keyboard event still reaches the
+same guest; no plaintext path is selected. The disposable credential source
+is not a production operator path.
+
+```sh
+cargo test --locked -p boot-x86_64 --test boot_test tpm_volume::strict_reentry::test_strict_signed_mount_reenters_after_durable_tpm_ack_loss -- --ignored --exact
+```

@@ -61,6 +61,11 @@ fn attach(
 }
 
 impl ActiveMount {
+    #[cfg(feature = "qemu-strict-storage-reentry-test")]
+    pub(super) fn initial_commitment(&self) -> ruzt_abi::trust::Commitment {
+        self.0.observed_commitment()
+    }
+
     /// An authenticated supervisor calls this after seeing filesrv exit.
     /// Closing old channels comes before releasing any TPM/custody ownership.
     /// If retirement fails, do not guess that another mount is safe.
