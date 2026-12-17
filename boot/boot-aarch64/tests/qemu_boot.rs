@@ -88,6 +88,8 @@ fn boots_el1_and_loads_a_native_elf_in_el0() {
         "ruzt-aarch64: native ELF verified data, denied rights and returned through SVC",
         "ruzt-aarch64: two TTBR0 roots kept same-VA pages and grants isolated",
         "ruzt-aarch64: native ELF synchronous fault contained in EL1",
+        "\nAB\nruzt-aarch64: EL0 timer preempted one ELF, ran its peer, and restored the saved task",
+        "\nA\nruzt-aarch64: preempted ELF resumed after its peer faulted",
         "ruzt-aarch64: bootstrap complete",
     ] {
         let Some((_, rest)) = next.split_once(marker) else {

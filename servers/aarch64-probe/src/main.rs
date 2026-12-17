@@ -17,6 +17,23 @@ mod native {
     #[unsafe(no_mangle)]
     #[unsafe(link_section = ".text.entry")]
     extern "C" fn _start(mode: u64, signal: u64, read_only: u64) -> ! {
+        if mode == 3 {
+            if !run_timed_loop(signal) {
+                exit(12)
+            }
+            // SAFETY: Task A owns its writable BSS page. This check also
+            // observes that resumption selected A's TTBR0, not its peer's.
+            if unsafe { (&raw mut ZEROED).read_volatile() } != 1 {
+                exit(13)
+            }
+            exit(0)
+        }
+        if mode == 4 {
+            exit(u64::from(
+                call(SyscallNumber::DebugPutChar as u64, b'B'.into(), 0) != 0,
+            ))
+        }
+
         if mode == 1 {
             // SAFETY: This is the intentional ordinary synchronous
             // breakpoint used by the test's second EL0 launch.
@@ -72,6 +89,41 @@ mod native {
             exit(7)
         }
         exit(0)
+    }
+
+    fn run_timed_loop(duration: u64) -> bool {
+        let (observed, status): (u64, u64);
+        const SENTINEL: u64 = 0x517a;
+        // SAFETY: Only the timed launch enables EL0 reads of this counter.
+        // The sentinel is initialized before SVC arms the timer. The task
+        // reads back only its own known value after the EL0 IRQ and reentry.
+        // The three scratch registers are clobbered within this block.
+        unsafe {
+            asm!(
+                "mov x20, {sentinel}",
+                "svc #0",
+                "isb",
+                "mrs {start}, cntvct_el0",
+                "3:",
+                "isb",
+                "mrs {now}, cntvct_el0",
+                "sub {elapsed}, {now}, {start}",
+                "cmp {elapsed}, {duration}",
+                "b.lo 3b",
+                "mov {observed}, x20",
+                sentinel = const SENTINEL,
+                start = out(reg) _,
+                now = out(reg) _,
+                elapsed = out(reg) _,
+                duration = in(reg) duration,
+                in("x8") SyscallNumber::DebugPutChar as u64,
+                inlateout("x0") u64::from(b'A') => status,
+                observed = lateout(reg) observed,
+                out("x20") _,
+                options(nomem, nostack),
+            );
+        }
+        status == ErrorCode::Ok as u64 && observed == SENTINEL
     }
 
     fn call(number: u64, arg0: u64, arg1: u64) -> u64 {

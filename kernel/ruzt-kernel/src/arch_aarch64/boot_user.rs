@@ -3,9 +3,9 @@
 use super::bare::{select_task, Serial};
 use super::boot_image::{InitialImage, STACK};
 use core::{
-    arch::global_asm,
+    arch::{asm, global_asm},
     fmt::Write,
-    sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 use ruzt_abi::{CapOp, CapRights, ErrorCode, SyscallNumber, PROCESS_EXITED, PROCESS_FAULTED};
 use ruzt_cap::{CapSlot, CapType, NotificationId, NULL_SLOT};
@@ -14,9 +14,17 @@ global_asm!(include_str!("user.S"));
 
 unsafe extern "C" {
     static resume_boot_kernel: u8;
-    fn enter_boot_user(entry: usize, stack: usize, mode: u64, write: u64, read: u64) -> u64;
+    fn enter_boot_user(
+        entry: usize,
+        stack: usize,
+        mode: u64,
+        write: u64,
+        read: u64,
+        spsr: u64,
+    ) -> u64;
 }
 
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct UserFrame {
     gpr: [u64; 31],
@@ -30,6 +38,8 @@ struct UserFrame {
 const _: () = assert!(size_of::<UserFrame>() == 288);
 const _: () = assert!(core::mem::offset_of!(UserFrame, esr) == 248);
 const _: () = assert!(core::mem::offset_of!(UserFrame, sp) == 272);
+const EL0T_MASKED: u64 = 0x3c0;
+const EL0T_IRQ_ENABLED: u64 = 0x340;
 const EL1H_MASKED: u64 = 0x3c5;
 const SVC64: u32 = 0x15;
 const BRK64: u32 = 0x3c;
@@ -83,6 +93,18 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(usize::MAX);
 static TEXT_START: AtomicUsize = AtomicUsize::new(0);
 static TEXT_END: AtomicUsize = AtomicUsize::new(0);
 
+const IDLE: usize = 0;
+const STARTING: usize = 1;
+const A_RUNNING: usize = 2;
+const B_RUNNING: usize = 3;
+const A_RESUMED: usize = 4;
+const COMPLETE: usize = 5;
+static RUN: AtomicUsize = AtomicUsize::new(IDLE);
+static PEER_MODE: AtomicU64 = AtomicU64::new(0);
+static PEER_EXPECTED: AtomicU64 = AtomicU64::new(0);
+static mut SAVED_A: Option<UserFrame> = None;
+static mut ACTIVE_IMAGE: *const InitialImage = core::ptr::null();
+
 const fn status(kind: u32, detail: u32) -> u64 {
     ((kind as u64) << 32) | detail as u64
 }
@@ -119,8 +141,66 @@ fn invoke_cap(index: usize, slot: u64, operation: u64) -> ErrorCode {
     ErrorCode::Ok
 }
 
+fn user_timer_irq(frame: &mut UserFrame) {
+    if !super::boot_irq::finish_timer_irq() {
+        return;
+    }
+    assert_eq!(frame.spsr & 0xf, 0);
+    assert_eq!(ACTIVE.load(Ordering::Relaxed), 0);
+    assert_eq!(RUN.swap(B_RUNNING, Ordering::Relaxed), A_RUNNING);
+    // SAFETY: The single-CPU backend enters both vector paths with IRQs
+    // masked. It holds the original image below its current kernel stack,
+    // and only this initial handoff writes SAVED_A before B's return.
+    unsafe {
+        SAVED_A = Some(*frame);
+        let image = &*ACTIVE_IMAGE;
+        select_task(Some(1), image);
+        core::ptr::write_bytes(STACK.start as *mut u8, 0, STACK.len());
+        ACTIVE.store(1, Ordering::Relaxed);
+        *frame = UserFrame {
+            gpr: [0; 31],
+            esr: 0,
+            elr: image.entry as u64,
+            spsr: EL0T_MASKED,
+            sp: STACK.end as u64,
+            _padding: 0,
+        };
+        frame.gpr[0] = PEER_MODE.load(Ordering::Relaxed);
+    }
+}
+
+fn complete_boot_user(frame: &mut UserFrame, value: u64) {
+    match RUN.load(Ordering::Relaxed) {
+        B_RUNNING => {
+            assert_eq!(ACTIVE.load(Ordering::Relaxed), 1);
+            assert_eq!(value, PEER_EXPECTED.load(Ordering::Relaxed));
+            // SAFETY: The IRQ handoff initialized the saved frame and the
+            // active image remains live on the kernel continuation stack.
+            unsafe {
+                let saved = (&raw mut SAVED_A)
+                    .replace(None)
+                    .expect("CPU-bound task frame");
+                select_task(Some(0), &*ACTIVE_IMAGE);
+                ACTIVE.store(0, Ordering::Relaxed);
+                *frame = saved;
+            }
+            RUN.store(A_RESUMED, Ordering::Relaxed);
+        }
+        A_RESUMED => {
+            assert_eq!(ACTIVE.load(Ordering::Relaxed), 0);
+            RUN.store(COMPLETE, Ordering::Relaxed);
+            terminate(frame, value);
+        }
+        _ => terminate(frame, value),
+    }
+}
+
 #[unsafe(no_mangle)]
-extern "C" fn boot_el0_dispatch(frame: &mut UserFrame) {
+extern "C" fn boot_el0_dispatch(frame: &mut UserFrame, irq: u64) {
+    if irq != 0 {
+        user_timer_irq(frame);
+        return;
+    }
     let syndrome = (frame.esr >> 26) as u32;
     let instruction = frame.elr as usize;
     let stack = frame.sp as usize;
@@ -134,7 +214,7 @@ extern "C" fn boot_el0_dispatch(frame: &mut UserFrame) {
         || syndrome != SVC64
         || frame.esr & 0xffff != 0
     {
-        terminate(frame, status(PROCESS_FAULTED, syndrome));
+        complete_boot_user(frame, status(PROCESS_FAULTED, syndrome));
         return;
     }
 
@@ -144,6 +224,10 @@ extern "C" fn boot_el0_dispatch(frame: &mut UserFrame) {
         SyscallNumber::DebugPutChar => match u8::try_from(frame.gpr[0]) {
             Ok(byte) if byte.is_ascii_graphic() || byte == b' ' => {
                 let _ = Serial.write_char(char::from(byte));
+                if byte == b'A' && RUN.load(Ordering::Relaxed) == STARTING && index == 0 {
+                    RUN.store(A_RUNNING, Ordering::Relaxed);
+                    super::boot_irq::arm_user_slice();
+                }
                 ErrorCode::Ok as u64
             }
             _ => ErrorCode::BadMessage as u64,
@@ -153,7 +237,7 @@ extern "C" fn boot_el0_dispatch(frame: &mut UserFrame) {
                 |_| status(PROCESS_FAULTED, SVC64),
                 |code| status(PROCESS_EXITED, code),
             );
-            terminate(frame, result);
+            complete_boot_user(frame, result);
             return;
         }
         _ => {
@@ -179,6 +263,7 @@ fn launch(image: &InitialImage, index: usize, mode: u64) -> u64 {
             mode,
             index as u64 * 2 + 1,
             index as u64 * 2 + 2,
+            EL0T_MASKED,
         )
     };
     select_task(None, image);
@@ -217,4 +302,51 @@ pub(super) fn verify_el0(image: &InitialImage) {
         Serial,
         "ruzt-aarch64: native ELF synchronous fault contained in EL1"
     );
+}
+
+pub(super) fn verify_preemption(image: &InitialImage) {
+    run_preemption(image, 4, status(PROCESS_EXITED, 0));
+    let _ = writeln!(
+        Serial,
+        "\nruzt-aarch64: EL0 timer preempted one ELF, ran its peer, and restored the saved task"
+    );
+    run_preemption(image, 1, status(PROCESS_FAULTED, BRK64));
+    let _ = writeln!(
+        Serial,
+        "\nruzt-aarch64: preempted ELF resumed after its peer faulted"
+    );
+}
+
+fn run_preemption(image: &InitialImage, peer_mode: u64, expected_peer: u64) {
+    PEER_MODE.store(peer_mode, Ordering::Relaxed);
+    PEER_EXPECTED.store(expected_peer, Ordering::Relaxed);
+    assert_eq!(ACTIVE.swap(0, Ordering::Relaxed), usize::MAX);
+    assert_eq!(RUN.swap(STARTING, Ordering::Relaxed), IDLE);
+    select_task(Some(0), image);
+    let old_cntkctl: u64;
+    // SAFETY: This is the single bootstrap CPU. Previous EL0 counter access
+    // is restored at the end. The kernel continuation and both user images
+    // have live, validated mappings while the two tasks execute.
+    let observed = unsafe {
+        ACTIVE_IMAGE = image;
+        asm!("mrs {old}, cntkctl_el1", old = out(reg) old_cntkctl, options(nostack));
+        asm!("msr cntkctl_el1, {allow}", "isb", allow = in(reg) old_cntkctl | (1 << 1),
+             options(nostack));
+        core::ptr::write_bytes(STACK.start as *mut u8, 0, STACK.len());
+        let result = enter_boot_user(
+            image.entry,
+            STACK.end,
+            3,
+            super::boot_irq::frequency() / 20,
+            0,
+            EL0T_IRQ_ENABLED,
+        );
+        asm!("msr cntkctl_el1, {old}", "isb", old = in(reg) old_cntkctl, options(nostack));
+        ACTIVE_IMAGE = core::ptr::null();
+        result
+    };
+    select_task(None, image);
+    assert_eq!(observed, status(PROCESS_EXITED, 0));
+    assert_eq!(RUN.swap(IDLE, Ordering::Relaxed), COMPLETE);
+    assert_eq!(ACTIVE.load(Ordering::Relaxed), usize::MAX);
 }

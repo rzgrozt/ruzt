@@ -51,7 +51,9 @@ exception_vectors:
     .endr
     b boot_el0_vector
     .balign 128
-    .rept 7
+    b boot_el0_irq_vector
+    .balign 128
+    .rept 6
     b .Lunexpected
     .balign 128
     .endr

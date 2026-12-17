@@ -57,7 +57,7 @@ impl DevicePage {
     }
 }
 
-fn frequency() -> u64 {
+pub(super) fn frequency() -> u64 {
     let hz: u64;
     // SAFETY: read-only access to the architectural timer's frequency.
     unsafe { asm!("mrs {hz}, cntfrq_el0", hz = out(reg) hz, options(nomem, nostack)) };
@@ -164,15 +164,14 @@ fn setup(platform: &Platform) {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn service_irq() {
+pub(super) fn finish_timer_irq() -> bool {
     let ack: u64;
     // SAFETY: This executes only from the masked EL1 IRQ vector; use IAR1
     // for the same interrupt group that setup() enabled.
     unsafe { asm!("mrs {ack}, icc_iar1_el1", ack = out(reg) ack, options(nostack)) };
     let intid = (ack & 0xff_ffff) as u32;
     if (1020..=1023).contains(&intid) {
-        return;
+        return false;
     }
     assert_eq!(
         intid,
@@ -185,6 +184,19 @@ extern "C" fn service_irq() {
     unsafe {
         asm!("dsb sy", "msr icc_eoir1_el1, {ack}", "isb", ack = in(reg) ack, options(nostack))
     };
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn service_irq() {
+    let _ = finish_timer_irq();
+}
+
+pub(super) fn arm_user_slice() {
+    let deadline = counter()
+        .checked_add(frequency() / 250)
+        .expect("counter overflow");
+    set_timer(deadline);
 }
 
 pub(super) fn verify_timer(platform: &Platform) {

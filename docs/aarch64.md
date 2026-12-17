@@ -41,11 +41,17 @@ fixtures use `SVC #0` (`x8` number, `x0` result), verify an unknown syscall
 returns `NotImplemented`, and return to EL1 from both exit and a separate EL0
 breakpoint.
 
-This uses static bootstrap pages and serialized entries, not the shared
-process allocator or scheduler (no relocations, interpreter, TLS or general
-spawn). Asynchronous EL0 interrupts and EL0 FP/SIMD are disabled. Concurrent
-EL0 scheduling, general process address-space lifecycle, capability IPC, and
-SPI routing are not implemented. PSCI powers off the guest cleanly.
+The virtual timer also interrupts a CPU-bound ELF in EL0, saves its frame,
+switches to its peer's root, and restores the interrupted task. The fixture
+checks the task's known register value and its own data after resumption in
+two scenarios: the peer exits normally, then the peer takes a breakpoint
+fault. Only this bounded trial unmasks EL0 IRQs and allows reads of the
+virtual counter. EL0 FP/SIMD stays disabled.
+
+This is a two-task preemption proof using static bootstrap pages, not the
+shared allocator or process scheduler. General process creation/reclamation,
+rendezvous IPC, relocations, TLS, and SPI routing are not implemented on
+AArch64. PSCI powers off the guest cleanly.
 
 ## Verify
 
@@ -74,7 +80,7 @@ A host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
 2. Promote the verified single-CPU timer, GICv3 IRQ path, and EL0 exception
    mechanism into reusable HAL components. Generalize context ownership,
    SPI routing and preemptive scheduling without relying on the smoke's
-   single continuation or masked IRQs in EL0.
+   two statically assigned tasks or one-shot scheduler handoff.
 3. Add user address spaces, per-thread context, the full native syscall
    ABI and gated program loading. Run independent EL0 tasks and the existing
    capability IPC, timed wait, isolation and resource-reclaim scenarios on EL0.

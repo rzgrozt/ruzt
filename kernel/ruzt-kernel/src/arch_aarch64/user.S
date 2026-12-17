@@ -18,8 +18,7 @@ enter_boot_user:
     mov x0, x2                  // Fixture launch mode.
     mov x1, x3                  // Initial signal capability slot.
     mov x2, x4                  // Initial read-only capability slot.
-    mov x9, #0x3c0              // EL0t; asynchronous exception masks retained.
-    msr spsr_el1, x9
+    msr spsr_el1, x5            // Trusted launcher selects initial EL0t masks.
     mov x3, xzr
     mov x4, xzr
     mov x5, xzr
@@ -68,6 +67,14 @@ resume_boot_kernel:
 boot_el0_vector:
     sub sp, sp, #288
     stp x0, x1, [sp, #0]
+    mov x1, #0                  // Synchronous entry.
+    b .Lel0_save_tail
+.global boot_el0_irq_vector
+boot_el0_irq_vector:
+    sub sp, sp, #288
+    stp x0, x1, [sp, #0]
+    mov x1, #1                  // IRQ entry; ESR is not the interrupt ID.
+.Lel0_save_tail:
     stp x2, x3, [sp, #16]
     stp x4, x5, [sp, #32]
     stp x6, x7, [sp, #48]

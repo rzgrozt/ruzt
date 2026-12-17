@@ -331,6 +331,7 @@ pub(super) fn boot_entry() -> ! {
         "ruzt-aarch64: two EL1 stacks resumed both continuations"
     );
     super::boot_user::verify_el0(&image);
+    super::boot_user::verify_preemption(&image);
     let _ = writeln!(Serial, "ruzt-aarch64: bootstrap complete");
     // SAFETY: QEMU virt (nonsecure, virtualization=off) offers the PSCI
     // HVC conduit to its EL1 guest. SYSTEM_OFF takes no pointer arguments.
