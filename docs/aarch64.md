@@ -1,10 +1,10 @@
 # Native AArch64 kernel bring-up
 
-The maintained kernel has a **single-CPU AArch64 QEMU virt backend**.
+The maintained kernel has a **AArch64 QEMU virt backend**.
 The firmware entry executable installs the initial assembly state and calls
 the `ruzt-kernel` library's AArch64 entry. This is not a port of the shared
 scheduler, general ELF process loader or capability services. Those remain
-x86-64-only. The fixed test platform is `cortex-a57`, one CPU, 128 MiB, GICv3, and nonsecure `virt` with
+x86-64-only. The fixed test platform is `cortex-a57`, one or two CPUs, 128 MiB, GICv3, and nonsecure `virt` with
 virtualization disabled. It loads a static ELF, not a Linux kernel Image or
 a UEFI program. The QEMU ELF layout places the FDT at the start of RAM;
 the bootstrap leaves a 1 MiB window before the executable at
@@ -49,8 +49,16 @@ two scenarios: the peer exits normally, then the peer takes a breakpoint
 fault. Only this bounded trial unmasks EL0 IRQs and allows reads of the
 virtual counter. EL0 FP/SIMD stays disabled.
 
-This is a two-task preemption proof using static tables and an early RAM
-carve, not the shared reclaiming allocator or process scheduler. General process creation/reclamation,
+The two-CPU fixture separately brings up the secondary through PSCI on its
+own EL1 stack and the permanent kernel root. It selects each CPU's GICv3
+redistributor by affinity, exchanges targeted software interrupts in both
+directions, and confirms secondary power-off through PSCI affinity state.
+The backend accepts at most two CPUs, the HVC PSCI conduit, and the
+non-vLPI redistributor layout. The one-CPU fixture skips this step.
+No scheduler work or TLB shootdown runs on the secondary.
+
+This is a two-task preemption proof on the boot CPU using static tables and
+an early RAM carve, not the shared reclaiming allocator or process scheduler. General process creation/reclamation,
 rendezvous IPC, relocations, TLS, and SPI routing are not implemented on
 AArch64. PSCI powers off the guest cleanly.
 
@@ -87,8 +95,8 @@ A host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
 3. Add user address spaces, per-thread context, the full native syscall
    ABI and gated program loading. Run independent EL0 tasks and the existing
    capability IPC, timed wait, isolation and resource-reclaim scenarios on EL0.
-4. Enable PSCI secondary CPU bring-up, local interrupts, cross-CPU scheduler
-   wakeups and TLB invalidation, and test context migration. Keep user FP/SIMD
+4. Build on verified PSCI/SGI bring-up to implement cross-CPU scheduler
+   wakeups and TLB invalidation, and test actual context migration. Keep user FP/SIMD
    disabled until ARM ownership, exception and migration handling are verified.
 5. Carry VirtIO block, input and display onto a reviewed ARM device/DMA model
    and rerun persistent storage and native device recovery fixtures. Test

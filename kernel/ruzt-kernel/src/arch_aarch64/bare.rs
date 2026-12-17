@@ -98,12 +98,13 @@ fn enable_identity_map(platform: &super::fdt::Platform, image: &InitialImage) {
     const { assert!(STACK.end <= RAM + 0x20_0000) };
     let (l2_device, l3_uart) = (&raw mut L2_DEVICE, &raw mut L3_UART);
     let gic_frames = super::boot_irq::frames(platform);
-    let gic_block = gic_frames[0] >> 21;
+    let gic_block = gic_frames[0].expect("GIC distributor") >> 21;
     // This bootstrap supports the QEMU virt distributor and redistributor
     // pages within one 2 MiB device block; map only their register pages.
     assert!(gic_block < RAM >> 21 && gic_block != UART >> 21);
     assert!(gic_frames
         .iter()
+        .flatten()
         .all(|&a| a.is_multiple_of(PAGE) && a >> 21 == gic_block));
     let l3_gic = &raw mut L3_GIC;
     // SAFETY: Entry assembly cleared the bootstrap tables as part of BSS.
@@ -113,7 +114,7 @@ fn enable_identity_map(platform: &super::fdt::Platform, image: &InitialImage) {
         entry(l2_device, UART >> 21, l3_uart.addr() as u64 | TABLE);
         entry(l3_uart, 0, UART as u64 | TABLE | AF | PXN | UXN);
         entry(l2_device, gic_block, l3_gic.addr() as u64 | TABLE);
-        for address in gic_frames {
+        for address in gic_frames.into_iter().flatten() {
             entry(
                 l3_gic,
                 (address >> 12) & 511,
@@ -181,6 +182,23 @@ fn enable_identity_map(platform: &super::fdt::Platform, image: &InitialImage) {
             );
         }
 
+        install_cpu_root(supervisor_root());
+    }
+}
+
+pub(super) fn supervisor_root() -> u64 {
+    // SAFETY: This locates an immutable address, never dereferences the table.
+    unsafe { (&raw const SUPERVISOR.l1).addr() as u64 }
+}
+
+/// Install the already-built kernel root on an entering bootstrap CPU.
+///
+/// # Safety
+/// Run once per CPU at EL1 with translation off, IRQs masked, and an owned
+/// aligned stack mapped identically by this permanent kernel root.
+pub(super) unsafe fn install_cpu_root(root: u64) {
+    // SAFETY: The caller provides the initialized, exclusively built root.
+    unsafe {
         // MAIR[0]=Device-nGnRnE; MAIR[1]=normal write-back, RW allocate.
         // 4 GiB VA, 4 KiB granules, inner-shareable WB walks, TTBR1 disabled.
         const TCR: u64 = 32 | (1 << 8) | (1 << 10) | (3 << 12) | (32 << 16) | (1 << 23) | (2 << 30);
@@ -203,7 +221,7 @@ fn enable_identity_map(platform: &super::fdt::Platform, image: &InitialImage) {
             "isb",
             mair = in(reg) 0xff00u64,
             tcr = in(reg) TCR,
-            table = in(reg) &raw const SUPERVISOR.l1,
+            table = in(reg) root,
             sctlr = in(reg) SCTLR,
             options(nostack),
         );
@@ -339,6 +357,14 @@ pub(super) fn boot_entry() -> ! {
     );
     super::boot_user::verify_el0(&image);
     super::boot_user::verify_preemption(&image);
+    if super::boot_smp::verify_secondary(&platform) {
+        let _ = writeln!(
+            Serial,
+            "ruzt-aarch64: PSCI secondary online, exchanged GICv3 IPIs and powered off"
+        );
+    } else {
+        let _ = writeln!(Serial, "ruzt-aarch64: one CPU, secondary bring-up skipped");
+    }
     let _ = writeln!(Serial, "ruzt-aarch64: bootstrap complete");
     // SAFETY: QEMU virt (nonsecure, virtualization=off) offers the PSCI
     // HVC conduit to its EL1 guest. SYSTEM_OFF takes no pointer arguments.

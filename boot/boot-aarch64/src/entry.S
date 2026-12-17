@@ -33,6 +33,7 @@ _start:
 
 .section .text.vectors, "ax"
 .balign 2048
+.global exception_vectors
 exception_vectors:
     // EL1t (slots 0..3) is unused: the bootstrap runs on SP_EL1.
     .rept 4

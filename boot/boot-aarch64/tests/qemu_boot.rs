@@ -39,8 +39,14 @@ fn boots_el1_and_loads_a_native_elf_in_el0() {
     std::fs::write(&package, handoff).expect("stage ELF handoff bytes");
     let qemu =
         std::env::var_os("QEMU_SYSTEM_AARCH64").unwrap_or_else(|| "qemu-system-aarch64".into());
-    let dtb = target_dir.join(format!("reserved-{}.dtb", std::process::id()));
-    inject_memory_reservation(&qemu, &dtb);
+    for cpus in ["1", "2"] {
+        run_guest(&qemu, &target_dir, TARGET, &package, cpus);
+    }
+}
+
+fn run_guest(qemu: &OsStr, target_dir: &Path, target: &str, package: &Path, cpus: &str) {
+    let dtb = target_dir.join(format!("reserved-{cpus}-{}.dtb", std::process::id()));
+    inject_memory_reservation(qemu, &dtb, cpus);
     let output = Command::new("timeout")
         .args(["15s"])
         .arg(qemu)
@@ -53,7 +59,7 @@ fn boots_el1_and_loads_a_native_elf_in_el0() {
             "-m",
             "128M",
             "-smp",
-            "1",
+            cpus,
             "-display",
             "none",
             "-monitor",
@@ -72,7 +78,7 @@ fn boots_el1_and_loads_a_native_elf_in_el0() {
             dtb.display()
         ))
         .arg("-kernel")
-        .arg(target_dir.join(TARGET).join("debug/boot-aarch64"))
+        .arg(target_dir.join(target).join("debug/boot-aarch64"))
         .arg("-device")
         .arg(format!(
             "loader,file={},addr=0x40400000,force-raw=on",
@@ -102,6 +108,11 @@ fn boots_el1_and_loads_a_native_elf_in_el0() {
         "ruzt-aarch64: native ELF synchronous fault contained in EL1",
         "\nAB\nruzt-aarch64: EL0 timer preempted one ELF, ran its peer, and restored the saved task",
         "\nA\nruzt-aarch64: preempted ELF resumed after its peer faulted",
+        if cpus == "2" {
+            "ruzt-aarch64: PSCI secondary online, exchanged GICv3 IPIs and powered off"
+        } else {
+            "ruzt-aarch64: one CPU, secondary bring-up skipped"
+        },
         "ruzt-aarch64: bootstrap complete",
     ] {
         let Some((_, rest)) = next.split_once(marker) else {
@@ -112,7 +123,7 @@ fn boots_el1_and_loads_a_native_elf_in_el0() {
     eprintln!("{serial}");
 }
 
-fn inject_memory_reservation(qemu: &OsStr, path: &Path) {
+fn inject_memory_reservation(qemu: &OsStr, path: &Path, cpus: &str) {
     let dump = Command::new("timeout")
         .arg("15s")
         .arg(qemu)
@@ -128,7 +139,7 @@ fn inject_memory_reservation(qemu: &OsStr, path: &Path) {
             "-m",
             "128M",
             "-smp",
-            "1",
+            cpus,
         ])
         .output()
         .expect("dump fixed machine FDT");

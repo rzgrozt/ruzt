@@ -9,6 +9,8 @@ mod boot_image;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 mod boot_irq;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+mod boot_smp;
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
 mod boot_user;
 mod fdt;
 

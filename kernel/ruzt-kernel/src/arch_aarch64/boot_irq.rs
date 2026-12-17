@@ -19,13 +19,58 @@ const ICFGR1: usize = 0xc04;
 static EXPECTED: AtomicU32 = AtomicU32::new(u32::MAX);
 static DELIVERY_COUNT: AtomicU32 = AtomicU32::new(0);
 
-pub(super) fn frames(platform: &Platform) -> [usize; 3] {
+const GICR_STRIDE: usize = 0x2_0000;
+const GICR_VLPIS: u64 = 1 << 1;
+const GICR_LAST: u64 = 1 << 4;
+
+pub(super) fn frames(platform: &Platform) -> [Option<usize>; 5] {
     let gicd = usize::try_from(platform.gicd.start).expect("GICD address");
     let gicr = usize::try_from(platform.gicr.start).expect("GICR address");
-    let sgi = gicr.checked_add(SGI_FRAME).expect("GICR SGI frame");
     assert!(gicd.checked_add(4096).expect("GICD frame end") as u64 <= platform.gicd.end);
-    assert!(sgi.checked_add(4096).expect("GICR SGI frame end") as u64 <= platform.gicr.end);
-    [gicd, gicr, sgi]
+    let mut frames = [None; 5];
+    frames[0] = Some(gicd);
+    for index in 0..platform.cpus.iter().flatten().count() {
+        let rd = gicr
+            .checked_add(index * GICR_STRIDE)
+            .expect("redistributor address");
+        let sgi = rd.checked_add(SGI_FRAME).expect("SGI frame");
+        assert!(sgi.checked_add(4096).expect("SGI frame end") as u64 <= platform.gicr.end);
+        frames[2 * index + 1] = Some(rd);
+        frames[2 * index + 2] = Some(sgi);
+    }
+    frames
+}
+
+pub(super) fn cpu_affinity() -> u64 {
+    let mpidr: u64;
+    // SAFETY: Read this CPU's affinity, not another CPU's register state.
+    unsafe { asm!("mrs {id}, mpidr_el1", id = out(reg) mpidr, options(nomem, nostack)) };
+    mpidr & 0x0000_00ff_00ff_ffff
+}
+
+fn local_frames(platform: &Platform) -> (DevicePage, DevicePage) {
+    let affinity = cpu_affinity();
+    let format = ((affinity >> 8) & 0xff00_0000) | (affinity & 0x00ff_ffff);
+    let frames = frames(platform);
+    for pair in frames[1..].chunks_exact(2) {
+        let [Some(rd), Some(sgi)] = pair else {
+            break;
+        };
+        let rd = DevicePage(*rd);
+        let typer = rd.read64(GICR_TYPER);
+        assert_eq!(
+            typer & GICR_VLPIS,
+            0,
+            "unsupported virtual LPI redistributor stride"
+        );
+        if typer >> 32 == format {
+            return (rd, DevicePage(*sgi));
+        }
+        if typer & GICR_LAST != 0 {
+            break;
+        }
+    }
+    panic!("missing GICv3 redistributor for affinity {affinity:#x}");
 }
 
 struct DevicePage(usize);
@@ -65,7 +110,7 @@ pub(super) fn frequency() -> u64 {
     hz
 }
 
-fn counter() -> u64 {
+pub(super) fn counter() -> u64 {
     let ticks: u64;
     // SAFETY: Read the architectural virtual counter at EL1.
     unsafe {
@@ -90,17 +135,9 @@ fn disable_timer() {
 }
 
 fn setup(platform: &Platform) {
-    let [d, r, s] = frames(platform).map(DevicePage);
     let intid = platform.virtual_timer_intid;
     assert!((16..32).contains(&intid));
-    let mask = 1u32 << intid;
-
-    let mpidr: u64;
-    // SAFETY: Read this CPU's affinity for the redistributor identity check.
-    unsafe { asm!("mrs {id}, mpidr_el1", id = out(reg) mpidr, options(nomem, nostack)) };
-    let affinity = ((mpidr >> 8) & 0xff00_0000) | (mpidr & 0x00ff_ffff);
-    assert_eq!(r.read64(GICR_TYPER) >> 32, affinity);
-
+    let d = DevicePage(frames(platform)[0].expect("GICv3 distributor"));
     disable_timer();
     let ctl = d.read(0) & !(0b11 | (1 << 31));
     d.write(0, ctl);
@@ -115,6 +152,14 @@ fn setup(platform: &Platform) {
     d.write(0, are | enable_group1);
     d.wait_clear(0, 1 << 31);
 
+    EXPECTED.store(intid, Ordering::Relaxed);
+    enable_local(platform, intid);
+}
+
+pub(super) fn enable_local(platform: &Platform, intid: u32) {
+    assert!(intid < 32);
+    let mask = 1u32 << intid;
+    let (r, s) = local_frames(platform);
     let wake = r.read(WAKER) & !(1 << 1);
     r.write(WAKER, wake);
     r.wait_clear(WAKER, 1 << 2);
@@ -123,7 +168,9 @@ fn setup(platform: &Platform) {
     s.write(ICPENDR0, mask);
     s.write(ICACTIVER0, mask);
     s.write(IGROUPR0, s.read(IGROUPR0) | mask);
-    s.write(ICFGR1, s.read(ICFGR1) & !(2 << (2 * (intid - 16))));
+    if intid >= 16 {
+        s.write(ICFGR1, s.read(ICFGR1) & !(2 << (2 * (intid - 16))));
+    }
     let priority = IPRIORITYR0 + intid as usize / 4 * 4;
     let shift = (intid % 4) * 8;
     s.write(
@@ -132,7 +179,6 @@ fn setup(platform: &Platform) {
     );
     s.write(ISENABLER0, mask);
 
-    EXPECTED.store(intid, Ordering::Relaxed);
     let sre: u64;
     // SAFETY: Nonsecure EL1 owns the GIC CPU interface in the QEMU fixture.
     unsafe {
@@ -164,15 +210,23 @@ fn setup(platform: &Platform) {
     }
 }
 
-pub(super) fn finish_timer_irq() -> bool {
+fn acknowledge() -> Option<(u64, u32)> {
     let ack: u64;
-    // SAFETY: This executes only from the masked EL1 IRQ vector; use IAR1
-    // for the same interrupt group that setup() enabled.
+    // SAFETY: This executes only from a masked EL1 IRQ vector; use IAR1
+    // for the same interrupt group that this interface enabled.
     unsafe { asm!("mrs {ack}, icc_iar1_el1", ack = out(reg) ack, options(nostack)) };
     let intid = (ack & 0xff_ffff) as u32;
-    if (1020..=1023).contains(&intid) {
-        return false;
-    }
+    (!(1020..=1023).contains(&intid)).then_some((ack, intid))
+}
+
+fn eoi(ack: u64) {
+    // SAFETY: Complete the acknowledged IRQ on this CPU after servicing it.
+    unsafe {
+        asm!("dsb sy", "msr icc_eoir1_el1, {ack}", "isb", ack = in(reg) ack, options(nostack))
+    };
+}
+
+fn finish_timer(ack: u64, intid: u32) {
     assert_eq!(
         intid,
         EXPECTED.load(Ordering::Relaxed),
@@ -180,16 +234,46 @@ pub(super) fn finish_timer_irq() -> bool {
     );
     disable_timer();
     DELIVERY_COUNT.fetch_add(1, Ordering::Release);
-    // SAFETY: Complete the acknowledged IRQ after clearing its level source.
-    unsafe {
-        asm!("dsb sy", "msr icc_eoir1_el1, {ack}", "isb", ack = in(reg) ack, options(nostack))
+    eoi(ack);
+}
+
+pub(super) fn finish_timer_irq() -> bool {
+    let Some((ack, intid)) = acknowledge() else {
+        return false;
     };
+    finish_timer(ack, intid);
     true
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn service_irq() {
-    let _ = finish_timer_irq();
+    if let Some((ack, intid)) = acknowledge() {
+        if matches!(
+            intid,
+            super::boot_smp::REQUEST_SGI | super::boot_smp::RESPONSE_SGI
+        ) {
+            eoi(ack);
+            super::boot_smp::on_sgi(intid);
+        } else {
+            finish_timer(ack, intid);
+        }
+    }
+}
+
+pub(super) fn send_sgi(affinity: u64, intid: u32) {
+    let aff0 = affinity & 0xff;
+    assert!(intid < 16 && aff0 < 16 && affinity & !0x0000_00ff_00ff_ffff == 0);
+    let command = ((affinity & 0x0000_00ff_0000_0000) << 16)
+        | ((affinity & 0x00ff_0000) << 16)
+        | ((affinity & 0x0000_ff00) << 8)
+        | (u64::from(intid) << 24)
+        | (1u64 << aff0);
+    // SAFETY: The calling CPU owns the enabled GICv3 system interface. The
+    // registered affinity and architectural software interrupt ID are bounded.
+    unsafe {
+        asm!("dsb ishst", "msr icc_sgi1r_el1, {cmd}", "isb", cmd = in(reg) command,
+                 options(nostack))
+    };
 }
 
 pub(super) fn arm_user_slice() {

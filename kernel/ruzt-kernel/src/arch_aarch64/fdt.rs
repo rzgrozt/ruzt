@@ -42,6 +42,7 @@ pub struct Platform {
     pub gicd: Region,
     pub gicr: Region,
     pub virtual_timer_intid: u32,
+    pub cpus: [Option<u64>; 2],
     pub reserved: Reservations,
 }
 
@@ -152,6 +153,7 @@ struct Node<'a> {
     interrupt_parent: Option<&'a [u8]>,
     phandle: Option<&'a [u8]>,
     status: Option<&'a [u8]>,
+    enable_method: Option<&'a [u8]>,
 }
 
 fn once<T>(slot: &mut Option<T>, value: T) -> Result<(), Error> {
@@ -287,6 +289,15 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
     let mut root_child_seen = false;
     let mut reserved_bus: Option<ReservationBus> = None;
     let mut reserved_child = Node::default();
+    let mut cpu_bus = false;
+    let mut cpu_cells = None;
+    let mut cpu_size_cells = None;
+    let mut cpu_node = Node::default();
+    let mut all_cpus_use_psci = true;
+    let mut cpus = [None; 2];
+    let mut psci = false;
+    let mut psci_method = None;
+
     loop {
         let token = u32_at(structure, cursor)?;
         cursor += 4;
@@ -310,6 +321,10 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
                     node = Node::default();
                     root_child_seen = true;
                     reserved_bus = (name == b"reserved-memory").then(ReservationBus::default);
+                    cpu_bus = name == b"cpus";
+                    psci = name == b"psci";
+                } else if cpu_bus && depth == 3 {
+                    cpu_node = Node::default();
                 } else if reserved_bus.is_some() {
                     if depth != 3 {
                         return Err(Error::Unsupported);
@@ -320,6 +335,33 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
             2 => {
                 if depth == 0 {
                     return Err(Error::Tokens);
+                }
+                if depth == 3
+                    && cpu_bus
+                    && cpu_node.device_type == Some(b"cpu\0")
+                    && cpu_node.status != Some(b"disabled\0")
+                {
+                    let cells = cpu_cells.ok_or(Error::Missing)?;
+                    let bytes = cpu_node.reg.ok_or(Error::Missing)?;
+                    if !matches!(cells, 1 | 2)
+                        || cpu_size_cells != Some(0)
+                        || bytes.len() != cells as usize * 4
+                    {
+                        return Err(Error::Unsupported);
+                    }
+                    all_cpus_use_psci &= cpu_node.enable_method == Some(b"psci\0");
+                    let affinity = reg_cell(cells, bytes, 0)?;
+                    // PSCI AArch64 affinity fields, no unicast range-select.
+                    if affinity & !0x0000_00ff_00ff_ffff != 0
+                        || affinity & 0xff >= 16
+                        || cpus.contains(&Some(affinity))
+                    {
+                        return Err(Error::Unsupported);
+                    }
+                    *cpus
+                        .iter_mut()
+                        .find(|v| v.is_none())
+                        .ok_or(Error::Unsupported)? = Some(affinity);
                 }
                 if depth == 3 && reserved_child.status != Some(b"disabled\0") {
                     if let Some(bus) = &reserved_bus {
@@ -378,6 +420,24 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
                         b"interrupt-parent" => once(&mut interrupt_parent, word(value)?)?,
                         _ => {}
                     }
+                } else if depth == 2 && cpu_bus {
+                    match name {
+                        b"#address-cells" => once(&mut cpu_cells, word(value)?)?,
+                        b"#size-cells" => once(&mut cpu_size_cells, word(value)?)?,
+                        _ => {}
+                    }
+                } else if depth == 3 && cpu_bus {
+                    match name {
+                        b"device_type" => once(&mut cpu_node.device_type, value)?,
+                        b"reg" => once(&mut cpu_node.reg, value)?,
+                        b"status" => once(&mut cpu_node.status, value)?,
+                        b"enable-method" => once(&mut cpu_node.enable_method, value)?,
+                        _ => {}
+                    }
+                } else if depth == 2 && psci {
+                    if name == b"method" {
+                        once(&mut psci_method, value)?;
+                    }
                 } else if depth == 2 && reserved_bus.is_some() {
                     if let Some(bus) = &mut reserved_bus {
                         match name {
@@ -415,7 +475,12 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
     let (ram, uart) = (ram.ok_or(Error::Missing)?, uart.ok_or(Error::Missing)?);
     let (controller, [gicd, gicr]) = gic.ok_or(Error::Missing)?;
     let (timer_parent, virtual_timer_intid) = timer.ok_or(Error::Missing)?;
-    if controller == 0 || timer_parent != controller {
+    if controller == 0
+        || timer_parent != controller
+        || cpus[0].is_none()
+        || (cpus[1].is_some() && !all_cpus_use_psci)
+        || psci_method != Some(b"hvc\0")
+    {
         return Err(Error::Unsupported);
     }
     Ok(Platform {
@@ -424,6 +489,7 @@ pub fn discover(bytes: &[u8]) -> Result<Platform, Error> {
         gicd,
         gicr,
         virtual_timer_intid,
+        cpus,
         reserved,
     })
 }
@@ -459,7 +525,7 @@ mod tests {
         values.iter().flat_map(|v| v.to_be_bytes()).collect()
     }
 
-    fn fixture(timer_handle: u32) -> Vec<u8> {
+    fn fixture(timer_handle: u32, second_cpu: Option<u32>) -> Vec<u8> {
         let (mut structure, mut strings) = (Vec::new(), Vec::new());
         node(&mut structure, b"\0");
         property(
@@ -493,6 +559,30 @@ mod tests {
             &words(&[0, 0x4021_0000, 0, 0x1000]),
         );
         integer(&mut structure, 2);
+        integer(&mut structure, 2);
+        node(&mut structure, b"psci\0");
+        property(&mut structure, &mut strings, b"method\0", b"hvc\0");
+        integer(&mut structure, 2);
+        node(&mut structure, b"cpus\0");
+        property(
+            &mut structure,
+            &mut strings,
+            b"#address-cells\0",
+            &words(&[1]),
+        );
+        property(&mut structure, &mut strings, b"#size-cells\0", &words(&[0]));
+        node(&mut structure, b"cpu@0\0");
+        property(&mut structure, &mut strings, b"device_type\0", b"cpu\0");
+        property(&mut structure, &mut strings, b"reg\0", &words(&[0]));
+        property(&mut structure, &mut strings, b"enable-method\0", b"psci\0");
+        integer(&mut structure, 2);
+        if let Some(affinity) = second_cpu {
+            node(&mut structure, b"cpu@1\0");
+            property(&mut structure, &mut strings, b"device_type\0", b"cpu\0");
+            property(&mut structure, &mut strings, b"reg\0", &words(&[affinity]));
+            property(&mut structure, &mut strings, b"enable-method\0", b"psci\0");
+            integer(&mut structure, 2);
+        }
         integer(&mut structure, 2);
         node(&mut structure, b"memory@40000000\0");
         property(&mut structure, &mut strings, b"device_type\0", b"memory\0");
@@ -586,7 +676,7 @@ mod tests {
 
     #[test]
     fn discovers_checked_regions_and_timer_parent() {
-        let result = discover(&fixture(3)).unwrap();
+        let result = discover(&fixture(3, None)).unwrap();
         assert_eq!(
             result.ram,
             Region {
@@ -604,6 +694,7 @@ mod tests {
         assert_eq!(result.gicd.start, 0x0800_0000);
         assert_eq!(result.gicr.start, 0x080a_0000);
         assert_eq!(result.virtual_timer_intid, 27);
+        assert_eq!(result.cpus, [Some(0), None]);
         assert_eq!(
             result.reserved.as_slice(),
             &[Region {
@@ -611,12 +702,20 @@ mod tests {
                 end: 0x4021_1000
             }]
         );
-        assert_eq!(discover(&fixture(4)), Err(Error::Unsupported));
+        assert_eq!(discover(&fixture(4, None)), Err(Error::Unsupported));
+    }
+
+    #[test]
+    fn discovers_two_cpus_and_refuses_duplicate_or_unroutable_affinities() {
+        let result = discover(&fixture(3, Some(1))).unwrap();
+        assert_eq!(result.cpus, [Some(0), Some(1)]);
+        assert_eq!(discover(&fixture(3, Some(0))), Err(Error::Unsupported));
+        assert_eq!(discover(&fixture(3, Some(16))), Err(Error::Unsupported));
     }
 
     #[test]
     fn rejects_truncation_and_overlapping_tables() {
-        let blob = fixture(3);
+        let blob = fixture(3, None);
         assert!((0..blob.len()).all(|len| discover(&blob[..len]).is_err()));
         let mut overlap = blob;
         overlap[12..16].copy_from_slice(&((HEADER + 16) as u32).to_be_bytes());
