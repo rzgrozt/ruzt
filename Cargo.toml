@@ -2,6 +2,7 @@
 members = [
     "kernel/ruzt-kernel",
     "boot/boot-aarch64",
+    "boot/ruzt-secure-efi",
     "boot/boot-x86_64",
     "hal/ruzt-hal",
     "hal/ruzt-hal-x86_64",

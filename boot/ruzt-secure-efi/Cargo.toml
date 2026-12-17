@@ -1,0 +1,11 @@
+[package]
+name = "ruzt-secure-efi"
+version = "0.1.0"
+edition = "2021"
+
+[target.'cfg(target_os = "uefi")'.dependencies]
+bootloader_api = "=0.11.15"
+bootloader-boot-config = "=0.11.15"
+bootloader-x86_64-common = "=0.11.15"
+uefi = "=0.20.0"
+x86_64 = "=0.15.4"
