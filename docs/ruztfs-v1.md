@@ -168,3 +168,40 @@ archive measured by its own policy. Neither firmware measurements nor TPM
 access alone authenticate a new descriptor. The BIOS live-remount fixture
 uses explicitly test-provisioned PCR9 with disposable credentials; it does
 not implement a signed enrollment delivery or operator login flow.
+
+## Strict supervisor authority boundary
+
+The optional authorized-storage launcher accepts an opaque verified
+enrollment from the Ed25519 verifier, not a caller-selected wrapped header
+or a raw descriptor from the disk. Its operator input interface allocates a
+new frame, permits a WRITE-only grant to an authorized provider, revokes all
+its descendants before passing it to unlockd, and wipes the dedicated frame
+on release. The normal launcher does not read or cache that payload.
+Default-feature unlockd receives the independently verified descriptor via
+a separately attenuated READ-only grant, and receives the TPM locality only
+for an explicit normal unlock. Recovery still requires a selected enrollment
+that specifically permits recovery; the subsequent trustd mount still
+requires the enrolled live TPM anchor.
+
+After an authenticated unlock reply and confirmed process reap, the
+supervisor starts default-feature trustd with fresh channels and that
+read-only verified descriptor. A successful startup on an empty NV index is
+not mount authority. The supervisor explicitly reads the nonempty enrolled
+volume's live commitment and binds that exact value into the filesrv startup
+handoff. Filesrv independently compares its first broker result before
+mounting. The ordinary boot does not activate this path.
+
+The same-boot reentry helper keeps only authenticated public admission
+evidence (enrollment identity, realm, epoch and a last-observed root floor)
+after revoking old filesystem/broker endpoints and observing process/DMA
+cleanup. It will not change the enrollment, accept an older sequence, or
+accept different bytes at the last observed sequence. Reentry needs both a
+fresh verification and a new explicit credential. This is not a promise that
+the runtime can classify an ambiguous commit from a transport error alone,
+and no mutation is replayed.
+
+The signed strict QEMU fixture obtains its detached **public** envelope from
+the reserved final data-image block, independently verifies it with a
+provisioning public key pinned in the EFI payload, and synthesizes only the
+disposable test operator input. That fixture transport is not an ordinary
+login, kernel disk selector, or production provisioning CLI.

@@ -296,7 +296,12 @@ fn open_anchor(verified: &VerifiedEnrollment, prior: Option<Floor>) -> Result<Fl
         },
         until,
     )?;
-    admission::admit(verified.descriptor(), &recv(until)?, prior)
+    let scope = verified.scope();
+    let domain = admission::EnrollmentDomain {
+        realm: scope.realm_id,
+        epoch: scope.epoch,
+    };
+    admission::admit(verified.descriptor(), domain, &recv(until)?, prior)
 }
 
 /// One explicit fresh attempt, with a new capability namespace. No

@@ -2,7 +2,7 @@
 //! input path. The public sidecar is signed offline after measuring the
 //! exact boot payload; the pinned key/realm are in that verified payload.
 use core::num::NonZeroU64;
-use rootsrv::custody::{self, FreshCredentialFrame, UnlockMode};
+use rootsrv::custody::{FreshCredentialFrame, UnlockMode};
 use ruzt_abi::{trust, ErrorCode};
 use ruzt_enrollment::{verify_detached, Scope};
 
@@ -65,15 +65,7 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     frame[34..234].copy_from_slice(&header);
     frame[234..234 + TEST_PASSPHRASE.len()].copy_from_slice(TEST_PASSPHRASE);
     ruzt_ipc::write_frame(input.writer().cptr, 0, &frame)?;
-    let mut admitted = custody::authenticate_mount(&verified, input, None)?;
-    let (request, reply, publish, custody, anchored) = admitted.take_mount_grants()?.into_parts();
-    super::file_service::start_brokered(super::file_service::BrokeredSession {
-        request,
-        reply,
-        publish,
-        custody,
-        anchored: Some(anchored),
-    })?;
+    let _active = super::authorized_mount::start(&verified, input)?;
     super::write_line(
         "rootsrv: verified enrollment and active TPM commitment authorized sealed filesrv",
     );

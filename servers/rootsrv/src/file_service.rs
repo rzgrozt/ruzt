@@ -40,14 +40,14 @@ fn initialize() -> Result<(), ErrorCode> {
 #[cfg(not(feature = "qemu-sealed-brokered-test"))]
 pub(super) fn start() -> Result<(), ErrorCode> {
     initialize()?;
-    #[cfg(feature = "dev-volume")]
+    #[cfg(all(feature = "dev-volume", not(feature = "authorized-storage")))]
     super::block_service::delegate(slot(REQUEST))?;
     #[cfg(feature = "qemu-sealed-normal-test")]
     let root = await_initial_unlock()?;
     #[cfg(not(feature = "qemu-sealed-normal-test"))]
     let root = client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))?;
     assert_eq!(root.response.status, Status::Ok);
-    #[cfg(feature = "dev-volume")]
+    #[cfg(all(feature = "dev-volume", not(feature = "authorized-storage")))]
     super::write_line("rootsrv: supervised native development volume ready");
     #[cfg(feature = "qemu-fs-test")]
     verify()?;
@@ -55,7 +55,7 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     verify_volume()?;
     #[cfg(feature = "qemu-sealed-volume-test")]
     verify_sealed_volume()?;
-    #[cfg(not(feature = "dev-volume"))]
+    #[cfg(any(not(feature = "dev-volume"), feature = "authorized-storage"))]
     super::write_line("rootsrv: supervised volatile native filesystem ready");
     Ok(())
 }
@@ -126,7 +126,7 @@ fn bind_brokered(session: BrokeredSession) -> Result<(), ErrorCode> {
             ..IpcMessage::default()
         };
         if let Some(anchor) = session.anchored {
-            bind.length=ruzt_abi::trust::COMMITMENT_BYTES as u16;
+            bind.length = ruzt_abi::trust::COMMITMENT_BYTES as u16;
             bind.data[..ruzt_abi::trust::COMMITMENT_BYTES].copy_from_slice(&anchor.encode());
         }
         for (cap, (cptr, rights)) in bind.caps.iter_mut().zip([
@@ -213,22 +213,55 @@ pub(super) fn status_slot() -> u64 {
 
 // Reauthentication is intentionally external. This only fences the retired
 // filesrv and resets storage transport; never cache its key or replay an edit.
-#[cfg(feature = "qemu-sealed-broker-remount-test")]
+#[cfg(any(
+    feature = "qemu-sealed-broker-remount-test",
+    feature = "authorized-storage"
+))]
 pub(super) struct RetiredBrokeredMount(());
 
-#[cfg(feature = "qemu-sealed-broker-remount-test")]
+#[cfg(any(
+    feature = "qemu-sealed-broker-remount-test",
+    feature = "authorized-storage"
+))]
 pub(super) fn retire_brokered_for_controlled_reopen() -> Result<RetiredBrokeredMount, ErrorCode> {
     retire_after_exit()?;
     super::block_service::reset_for_remount()?;
     Ok(RetiredBrokeredMount(()))
 }
 
-#[cfg(feature = "qemu-sealed-broker-remount-test")]
+#[cfg(any(
+    feature = "qemu-sealed-broker-remount-test",
+    feature = "authorized-storage"
+))]
 impl RetiredBrokeredMount {
     pub(super) fn reopen(self, session: BrokeredSession) -> Result<(), ErrorCode> {
         spawn()?;
         bind_brokered(session)
     }
+}
+
+#[cfg(feature = "authorized-storage")]
+pub(super) fn abort_failed_authorized_start() -> Result<(), ErrorCode> {
+    // Neither startup timeout nor a closed old endpoint is sufficient
+    // proof of process teardown. Never recycle a still-live broker session.
+    match ruzt_ipc::revoke(slot(REQUEST)) {
+        Ok(()) => ruzt_ipc::delete(slot(REQUEST))?,
+        Err(ErrorCode::InvalidCap) => {}
+        Err(error) => return Err(error),
+    }
+    let until = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(7_000_000_000);
+    match ruzt_ipc::wait_any_until(&[slot(STATUS)], until) {
+        Ok(event) if event.kind == ruzt_abi::WAIT_PROCESS_EXITED => {
+            ruzt_ipc::wait_process(slot(STATUS))?;
+            ruzt_ipc::revoke(slot(MEMORY))?;
+            ruzt_ipc::delete(slot(STATUS))?;
+        }
+        // No launch status was installed, or it already failed before spawn.
+        Err(ErrorCode::InvalidCap) => {}
+        Err(error) => return Err(error),
+        Ok(_) => return Err(ErrorCode::BadMessage),
+    }
+    super::block_service::retire_mount_session()
 }
 
 /// Called only after the main wait set observes PROCESS_EXITED. All old

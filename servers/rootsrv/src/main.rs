@@ -5,6 +5,9 @@ extern crate alloc;
 
 mod display_service;
 mod block_service;
+#[cfg(feature = "authorized-storage")]
+#[cfg_attr(not(feature = "qemu-strict-storage-test"), allow(dead_code, reason = "requires an explicit verified operator flow, never the default boot"))]
+mod authorized_mount;
 #[cfg(all(feature = "qemu-sealed-brokered-test", not(feature = "qemu-strict-storage-test")))]
 mod broker_fixture;
 #[cfg(feature = "qemu-strict-storage-test")]
@@ -1038,7 +1041,7 @@ fn main() -> ! {
     #[cfg(feature = "qemu-input-test")]
     inputs.verify().expect("run native input fixture");
     #[cfg(feature = "dev-volume")]
-    let mut monitor_filesystem = !cfg!(feature = "qemu-sealed-volume-test");
+    let mut monitor_filesystem = !cfg!(any(feature = "qemu-sealed-volume-test", feature = "authorized-storage"));
     #[cfg(feature = "dev-volume")]
     let mut recovery_available = true;
     loop {
