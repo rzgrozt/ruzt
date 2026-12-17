@@ -4,7 +4,7 @@
 
 use ruzt_abi::{
     trust::{self, Enrollment},
-    ErrorCode, IpcMessage, PROCESS_ADDRESS_SPACE,
+    ErrorCode, IpcMessage, PROCESS_ADDRESS_SPACE, WAIT_MESSAGE,
 };
 use ruzt_runtime::syscall::{exit, monotonic_ns};
 use ruzt_seal::{
@@ -154,14 +154,21 @@ fn key_from(
     }
 }
 
+fn startup(window: u64, capacity: u8) -> Option<IpcMessage> {
+    let deadline = monotonic_ns()
+        .ok()?
+        .saturating_add(trust::BOOT_HANDSHAKE_TIMEOUT_NS);
+    let event = ruzt_ipc::wait_any_with_caps_until(&[REQUEST], window, capacity, deadline).ok()?;
+    (event.kind == WAIT_MESSAGE).then_some(event.message)
+}
+
 fn open_once() -> Option<MasterKey> {
     // Default builds require a separate authorized read-only enrollment frame
     // before accepting an operator credential frame. No inferred settings.
     let enrollment = if cfg!(feature = "fixture-provision") {
         None
     } else {
-        let mut provision = IpcMessage::default();
-        ruzt_ipc::recv_with_caps(REQUEST, &mut provision, ENROLLED, 1).ok()?;
+        let provision = startup(ENROLLED, 1)?;
         if provision.label != trust::BROKER_BIND_ENROLLMENT
             || provision.cap_count != 1
             || provision.length != 0
@@ -173,8 +180,7 @@ fn open_once() -> Option<MasterKey> {
         ruzt_ipc::delete(ENROLLED).ok()?;
         Some(Enrollment::decode(&descriptor).ok()?)
     };
-    let mut auth = IpcMessage::default();
-    ruzt_ipc::recv_with_caps(REQUEST, &mut auth, OUTPUT, 2).ok()?;
+    let auth = startup(OUTPUT, 2)?;
     if auth.label != START || auth.length != 0 || !matches!(auth.cap_count, 1 | 2) {
         return None;
     }

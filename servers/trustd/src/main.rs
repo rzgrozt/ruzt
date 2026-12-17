@@ -152,9 +152,21 @@ fn main() -> ! {
     // Startup IPC is only available to the boot supervisor until ready. The
     // 4-cap start packet has no room for configuration; receive one READ-only
     // config frame into its dedicated empty slot before enabling the endpoint.
-    let mut start = IpcMessage::default();
-    ruzt_ipc::recv_with_caps(BROKER_REQUEST_SLOT, &mut start, BROKER_CONFIG_SLOT, 1)
-        .expect("receive supervisor broker config");
+    let Ok(now) = monotonic_ns() else {
+        exit(2);
+    };
+    let Ok(event) = ruzt_ipc::wait_any_with_caps_until(
+        &[BROKER_REQUEST_SLOT],
+        BROKER_CONFIG_SLOT,
+        1,
+        now.saturating_add(trust::BOOT_HANDSHAKE_TIMEOUT_NS),
+    ) else {
+        exit(2);
+    };
+    if event.kind != WAIT_MESSAGE {
+        exit(2);
+    }
+    let start = event.message;
     if start.length != 0 || start.cap_count != 1 {
         exit(2);
     }

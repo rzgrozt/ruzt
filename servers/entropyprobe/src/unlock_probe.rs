@@ -25,6 +25,7 @@ const AUTH_END: usize = 4096 + 64 + 16 + 20;
 enum Offer {
     Legacy,
     Missing,
+    Unsent,
     Bound([u8; trust::ENROLLMENT_BYTES]),
 }
 
@@ -169,6 +170,7 @@ pub fn verify_default_enrollment() {
     // Independently delegated default enrollment permits explicit offline recovery.
     assert!(check(2, |_| {}, bound, true));
     assert!(!check(2, |_| {}, Offer::Missing, false));
+    assert!(!check(2, |_| {}, Offer::Unsent, false));
     let mut malformed = descriptor.encode();
     malformed[24..28].fill(0);
     assert!(!check(2, |_| {}, Offer::Bound(malformed), false));
@@ -200,7 +202,11 @@ fn verify_broker_rejects_unenrolled_descriptors(descriptor: trust::Enrollment) {
     ruzt_ipc::open_boot_program(ROOTSRV_BOOT_PROGRAMS, "trustd", PROGRAM).unwrap();
     let mut bytes = descriptor.encode();
     bytes[24..28].fill(0); // out-of-namespace TPM index
-    for label in [trust::BROKER_BIND_CONFIG, trust::BROKER_BIND_ENROLLMENT] {
+    for label in [
+        Some(trust::BROKER_BIND_CONFIG),
+        Some(trust::BROKER_BIND_ENROLLMENT),
+        None,
+    ] {
         for (slot, kind) in [
             (REQ, RetypeKind::Endpoint),
             (REP, RetypeKind::Endpoint),
@@ -224,17 +230,19 @@ fn verify_broker_rejects_unenrolled_descriptors(descriptor: trust::Enrollment) {
         };
         ruzt_ipc::spawn_program(PROGRAM, STATUS, &boot, 3, ROOTSRV_UNLOCK_UNTYPED).unwrap();
         ruzt_ipc::write_frame(ENROL, 0, &bytes).unwrap();
-        let mut attempt = IpcMessage {
-            label,
-            cap_count: 1,
-            ..IpcMessage::default()
-        };
-        attempt.caps[0] = CapTransferSlot {
-            cptr: ENROL,
-            rights: Rights::READ,
-            badge: 0,
-        };
-        ruzt_ipc::send_until(REQ, &attempt, monotonic_ns().unwrap() + 5_000_000_000).unwrap();
+        if let Some(label) = label {
+            let mut attempt = IpcMessage {
+                label,
+                cap_count: 1,
+                ..IpcMessage::default()
+            };
+            attempt.caps[0] = CapTransferSlot {
+                cptr: ENROL,
+                rights: Rights::READ,
+                badge: 0,
+            };
+            ruzt_ipc::send_until(REQ, &attempt, monotonic_ns().unwrap() + 5_000_000_000).unwrap();
+        }
         // Explicit startup config refusal is exit status 2. An attempt to open
         // missing MMIO would panic with exit status 1; no READY can be delivered.
         assert_eq!(ruzt_ipc::wait_process(STATUS).unwrap().code, 2);

@@ -463,3 +463,7 @@ mod enrollment_tests {
         assert_eq!(Enrollment::decode(&no_recovery.encode()), Ok(no_recovery));
     }
 }
+
+/// Upper bound for an authorized boot configuration or credential handshake.
+/// A supervisor must retire the incomplete endpoint/session rather than wait indefinitely.
+pub const BOOT_HANDSHAKE_TIMEOUT_NS: u64 = 8_000_000_000;
