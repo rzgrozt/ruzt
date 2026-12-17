@@ -15,9 +15,11 @@ while (( $# )); do
   shift
 done
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+# The sealed guest fixtures only strip private copies of BIOS payloads.
+command -v strip >/dev/null || { echo "GNU strip is required for the sealed BIOS fixtures" >&2; exit 2; }
 # Fail before expensive builds when an explicitly requested backend is absent.
 if (( tpm || signed_tpm )); then
-  required=(swtpm strip tpm2_changeauth tpm2_create tpm2_createpolicy
+  required=(swtpm tpm2_changeauth tpm2_create tpm2_createpolicy
     tpm2_createprimary tpm2_evictcontrol tpm2_flushcontext tpm2_getrandom
     tpm2_load tpm2_nvdefine tpm2_nvread tpm2_nvwrite tpm2_pcrextend
     tpm2_pcrread tpm2_policypcr tpm2_startauthsession)
