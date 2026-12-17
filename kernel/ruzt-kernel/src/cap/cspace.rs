@@ -689,6 +689,23 @@ impl CSpace {
         }
     }
 
+    #[cfg(feature = "platform-tpm")]
+    pub(crate) fn provision_platform_tpm(&mut self) -> Result<(), ErrorCode> {
+        // Boot-only path. Inserting arbitrary device MMIO through the ordinary
+        // kernel boot-capability constructor remains forbidden.
+        let locality = object::allocate_tpm_locality()?;
+        let slot = CapSlot {
+            cap_type: CapType::Mmio(locality.0),
+            rights: CapRights::READ.union(CapRights::WRITE).union(CapRights::GRANT),
+            badge: 0,
+        };
+        let result = self.install(ruzt_abi::trust::BOOT_TPM_LOCALITY, slot, Some(locality));
+        if result.is_err() {
+            object::deallocate(locality);
+        }
+        result
+    }
+
     /// Install a capability issued by the kernel at boot.
     pub fn insert(&mut self, cptr: u64, slot: CapSlot) -> Result<(), ErrorCode> {
         let object = match slot.cap_type {

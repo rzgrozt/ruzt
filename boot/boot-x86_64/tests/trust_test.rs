@@ -148,7 +148,7 @@ fn run(disk: &Path, cpu: &str, uefi: bool, tweaks: &[&str], marker: &str) -> Str
     loop {
         let serial = fs::read_to_string(&log).unwrap_or_default();
         if serial.contains(marker)
-            || serial.contains("PANIC:")
+            || serial.lines().any(|l| l.contains("PANIC:")) && serial.ends_with("\n")
             || Instant::now() >= deadline
             || guest.0.try_wait().expect("check Q35 fixture").is_some()
         {

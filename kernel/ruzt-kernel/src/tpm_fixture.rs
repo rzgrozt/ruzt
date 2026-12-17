@@ -226,7 +226,7 @@ pub(crate) fn verify(boot: &BootInfo) {
         // credential or protection is inferred merely from extending a measured byte string.
         let initrd = boot
             .initrd
-            .filter(|i| !i.is_empty() && i.len() <= 4 << 20)
+            .filter(|i| !i.is_empty() && i.len() <= 64 << 20)
             .ok_or(Error::Protocol)?;
         let measurement: [u8; 32] = Sha256::digest(initrd).into();
         pcr_extend(&locality, &measurement)?;
