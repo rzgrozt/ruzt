@@ -17,22 +17,25 @@ Ruzt is an experimental operating system built around a Rust microkernel. Driver
 
 ## First boot: x86-64 in QEMU
 
-On Linux, install rustup, `qemu-system-x86_64` with the GTK display backend, SeaBIOS, and GNU tar. The repository [pins the Rust toolchain, components, and targets](rust-toolchain.toml). From the repository root:
+On Linux, install rustup, `qemu-system-x86_64` with the GTK display backend, 4 MiB OVMF firmware, and GNU tar. The repository [pins the Rust toolchain, components, and targets](rust-toolchain.toml). This quick start uses UEFI; the BIOS path is covered by the local verifier. From the repository root:
 
 ```sh
 (cd servers && cargo build --locked --target x86_64-unknown-none \
   -p rootsrv -p consoled -p pcid -p virtioblkd -p filesrv -p virtiogpud -p virtioinputd)
 (cd kernel/ruzt-kernel && cargo build --locked)
-cargo run --locked -p boot-x86_64
+# Set these to the matching OVMF files on your distro.
+OVMF_CODE=/usr/share/edk2/x64/OVMF_CODE.4m.fd
+OVMF_VARS=/usr/share/edk2/x64/OVMF_VARS.4m.fd
+cargo run --locked -p boot-x86_64 -- --uefi "$OVMF_CODE" "$OVMF_VARS"
 ```
 
 QEMU opens a window and prints serial diagnostics to your terminal. Focus the window and press **Space** to toggle the top-right tile between blue and mint. No data disk is needed. Close the window to stop the guest.
 
-For a terminal-only boot, use `cargo run --locked -p boot-x86_64 -- --headless`. To try the VirtIO services, pass `-- --virtio-gpu --virtio-input` instead. The VirtIO display starts blank and is separate from the firmware tile.
+Add `--headless` at the end of the launch command for a terminal-only boot, or add `--virtio-gpu --virtio-input` to try the native device services. The VirtIO display starts blank and is separate from the firmware tile.
 
 ## Verify locally
 
-Run from the repository root. The x86-64 suite also needs 4 MiB OVMF firmware, GNU binutils (`strip`), and GNU `timeout`. The AArch64 suite needs `qemu-system-aarch64`.
+Run from the repository root. The x86-64 suite also needs SeaBIOS, GNU binutils (`strip`), and GNU `timeout`. The AArch64 suite needs `qemu-system-aarch64`.
 
 ```sh
 tools/verify-x86-kernel.sh       # host checks, bare-metal builds, BIOS and UEFI
