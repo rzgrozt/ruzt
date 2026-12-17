@@ -314,6 +314,31 @@ fn test_rootsrv_updates_the_framebuffer_from_keyboard_input() {
 }
 
 #[test]
+fn test_x86_native_notification_blocks_and_resumes_exactly_once() {
+    let temp = tempfile::tempdir().expect("create notification test directory");
+    let disk = build_image(
+        temp.path(),
+        "qemu-rootsrv-test,qemu-notification-test",
+        Services::BlockingNotificationConsole,
+    );
+    let serial_path = temp.path().join("serial.log");
+    let mut vm = start_guest_with_devices(&disk, &serial_path, &["-cpu", "max", "-smp", "1"]);
+    let serial = wait_for_serial(
+        &mut vm.child,
+        &serial_path,
+        "rootsrv thread waiting for keyboard IRQ",
+        Instant::now() + BOOT_TIMEOUT,
+    );
+    let blocked = serial.find("kernel: native notification waiter entered blocking path")
+        .expect("kernel must take the blocking branch");
+    let wake = serial.find("rootsrv: blocked notification waiter resumed once with no pending duplicate")
+        .expect("waiter must resume exactly once");
+    assert!(blocked < wake);
+    monitor(&mut vm.child, "quit");
+    assert!(vm.child.wait().expect("wait for QEMU").success());
+}
+
+#[test]
 fn test_x86_preserves_x87_and_xmm_across_a_user_wait() {
     let temp = tempfile::tempdir().expect("create floating-point test directory");
     let disk = build_image(
@@ -554,6 +579,7 @@ enum Services {
     PciInterruptConsole,
     CpuBoundConsole,
     FloatingPointConsole,
+    BlockingNotificationConsole,
     MigratingFloatingPointConsole,
     FaultingConsole,
     ExtendedStateConsole,
@@ -1316,6 +1342,9 @@ fn with_guest_artifacts_profile<T>(
             Services::CpuBoundConsole => {
                 build.args(["--features", "consoled/qemu-preemption-test"])
             }
+            Services::BlockingNotificationConsole => build.args([
+                "--features", "rootsrv/qemu-notification-test,consoled/qemu-notification-test",
+            ]),
             Services::FloatingPointConsole => build.args(["--features", "consoled/qemu-fp-test"]),
             Services::MigratingFloatingPointConsole => {
                 build.args(["--features", "consoled/qemu-fp-migration-test,rootsrv/qemu-fp-peer-test"])

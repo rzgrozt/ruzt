@@ -11,6 +11,9 @@ pub use ruzt_abi::CapRights;
 
 use ruzt_hal::mem::PhysFrame;
 
+mod notification;
+pub use notification::{notification_authority, NotificationState};
+
 /// Opaque identifier for a kernel thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThreadId(pub u64);

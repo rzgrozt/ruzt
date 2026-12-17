@@ -1,7 +1,7 @@
 //! Kernel object table — every capability references a stable entry here.
 
 use ruzt_abi::{ErrorCode, PciAddress, ProcessStatus, RetypeKind, MAX_CNODE_RADIX};
-use ruzt_cap::{AddressSpaceId, CapType, EndpointId, FrameSize, NotificationId, ProcessId};
+use ruzt_cap::{AddressSpaceId, CapType, EndpointId, FrameSize, NotificationId, NotificationState, ProcessId};
 use ruzt_hal::mem::{PhysAddr, PhysFrame};
 use ruzt_hal_x86_64::mapper::{self, UserPageFrames};
 use ruzt_hal_x86_64::pci::MemoryBar;
@@ -33,8 +33,8 @@ pub enum KernelObject {
     },
     /// Async notification object.
     Notification {
-        /// Whether a signal arrived while nobody was waiting.
-        state: bool,
+        /// Pending event bit, coalesced until a receiver consumes it.
+        state: NotificationState,
     },
     /// A live process or its persistent terminal status.
     Process {
@@ -470,7 +470,7 @@ pub(super) fn retype(
             CapType::Endpoint(EndpointId(id.0)),
         ),
         RetypeKind::Notification => (
-            KernelObject::Notification { state: false },
+            KernelObject::Notification { state: NotificationState::EMPTY },
             CapType::Notification(NotificationId(id.0)),
         ),
         RetypeKind::Untyped => (
@@ -809,13 +809,24 @@ fn scrub_dma_buffer(base: PhysFrame, pages: usize) {
     }
 }
 
-/// Set the signal state of a live notification.
-pub fn set_notification_state(id: KObjectId, new_state: bool) {
+/// Record a pending event in a live notification.
+pub(crate) fn pend_notification(id: KObjectId) {
     update(id, |object| {
         if let KernelObject::Notification { state } = object {
-            *state = new_state;
+            state.signal();
         }
     });
+}
+
+/// Consume the notification under one object-table lock.
+pub(crate) fn take_notification(id: KObjectId) -> Result<bool, ErrorCode> {
+    let mut result = Err(ErrorCode::InvalidCap);
+    update(id, |object| {
+        if let KernelObject::Notification { state } = object {
+            result = Ok(state.take());
+        }
+    });
+    result
 }
 
 fn update(id: KObjectId, f: impl FnOnce(&mut KernelObject)) {
@@ -833,7 +844,7 @@ fn kernel_object_from_cap_type(cap_type: CapType) -> Result<KernelObject, ErrorC
     match cap_type {
         CapType::Null | CapType::BootPrograms => Err(ErrorCode::InvalidCap),
         CapType::Endpoint(_) => Ok(KernelObject::Endpoint { closed: false }),
-        CapType::Notification(_) => Ok(KernelObject::Notification { state: false }),
+        CapType::Notification(_) => Ok(KernelObject::Notification { state: NotificationState::EMPTY }),
         CapType::Thread(thread_id) => Ok(KernelObject::Thread {
             thread_id: thread_id.0 as usize,
         }),
@@ -903,7 +914,7 @@ mod tests {
         let _state = crate::isolated_kernel_state();
         let id = allocate(CapType::Notification(NotificationId(0))).unwrap();
         let obj = get(id).unwrap();
-        assert!(matches!(obj, KernelObject::Notification { state: false }));
+        assert!(matches!(obj, KernelObject::Notification { state: NotificationState::EMPTY }));
     }
 
     #[test]

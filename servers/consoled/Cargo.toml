@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
+qemu-notification-test = []
 qemu-preemption-test = []
 qemu-fp-test = []
 qemu-fp-migration-test = ["qemu-fp-test"]

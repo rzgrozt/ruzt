@@ -129,6 +129,20 @@ fn greet_via_console() -> Result<(), ErrorCode> {
     write_line("rootsrv: wait selected both console notification and reply");
     write_line("rootsrv: console endpoint rights verified");
 
+    #[cfg(feature = "qemu-notification-test")]
+    {
+        assert_eq!(ruzt_ipc::wait_any_until(&[ROOTSRV_CONSOLE_NOTIFICATION], 0), Err(ErrorCode::TimedOut));
+        ruzt_ipc::send(ROOTSRV_CONSOLE_REQUEST, &IpcMessage {
+            label: console::CHECK_BLOCKING_NOTIFICATION,
+            ..IpcMessage::default()
+        })?;
+        ruzt_ipc::wait(ROOTSRV_CONSOLE_NOTIFICATION)?;
+        ruzt_ipc::recv(ROOTSRV_CONSOLE_REPLY, &mut reply)?;
+        assert_eq!(reply.label, console::BLOCKING_NOTIFICATION_CHECKED);
+        assert_eq!(ruzt_ipc::wait_any_until(&[ROOTSRV_CONSOLE_NOTIFICATION], 0), Err(ErrorCode::TimedOut));
+        write_line("rootsrv: blocked notification waiter resumed once with no pending duplicate");
+    }
+
     ruzt_ipc::revoke(ROOTSRV_CONSOLE_NOTIFICATION)?;
     ruzt_ipc::revoke(ROOTSRV_CONSOLE_FRAME)?;
     ruzt_ipc::revoke(CONSOLE_BUDGET)?;

@@ -67,6 +67,13 @@ fn main() -> ! {
                 Ok(console::WRITTEN)
             }
             (console::WRITE_SHARED, 3) => write_shared(&request).map(|()| console::WRITTEN),
+            #[cfg(feature = "qemu-notification-test")]
+            (console::CHECK_BLOCKING_NOTIFICATION, 0) if request.length == 0 => {
+                ruzt_runtime::syscall::monotonic_ns()
+                    .and_then(|now| ruzt_runtime::syscall::sleep_until(now.saturating_add(40_000_000)))
+                    .and_then(|()| ruzt_ipc::signal(console::RECEIVED_NOTIFICATION))
+                    .map(|()| console::BLOCKING_NOTIFICATION_CHECKED)
+            }
             (console::CHECK_REVOCATION, 1) => check_revocation().map(|()| console::REVOKED),
             (console::CHECK_IRQ, 3) => check_irq(&request).map(|()| console::IRQ_CHECKED),
             (console::CHECK_MMIO, 1) => {

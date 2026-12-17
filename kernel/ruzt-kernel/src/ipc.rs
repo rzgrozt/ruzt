@@ -168,7 +168,7 @@ pub(crate) fn notification_signal(_transaction: &Transaction, notification: Noti
     if let Some(waiter) = sched::first_waiter(ThreadState::BlockedWait(id)) {
         sched::unblock(waiter);
     } else {
-        object::set_notification_state(id, true);
+        object::pend_notification(id);
         sched::wake_wait_any(wait::Target::Notification(id));
     }
     ErrorCode::Ok.as_u64()
@@ -181,7 +181,9 @@ pub(crate) fn wait_notification(
     authority: Option<CapabilityId>,
 ) -> Result<(), ErrorCode> {
     let id = KObjectId(notification.0);
-    if !take_notification(id)? {
+    if !object::take_notification(id)? {
+        #[cfg(feature = "qemu-notification-test")]
+        crate::serial_println!("kernel: native notification waiter entered blocking path");
         sched::block_with_authority(
             transaction,
             ThreadState::BlockedWait(id),
@@ -191,16 +193,6 @@ pub(crate) fn wait_notification(
         sched::check_ipc_completion()?;
     }
     Ok(())
-}
-
-fn take_notification(id: KObjectId) -> Result<bool, ErrorCode> {
-    let Some(KernelObject::Notification { state }) = object::get(id) else {
-        return Err(ErrorCode::InvalidCap);
-    };
-    if state {
-        object::set_notification_state(id, false);
-    }
-    Ok(state)
 }
 
 #[cfg(test)]
@@ -241,7 +233,7 @@ mod tests {
         );
         assert_eq!(
             object::get(id),
-            Some(KernelObject::Notification { state: false })
+            Some(KernelObject::Notification { state: ruzt_cap::NotificationState::EMPTY })
         );
     }
 }

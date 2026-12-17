@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+spin = { version = "0.9.8", default-features = false, features = ["lazy", "mutex", "once", "spin_mutex"] }
 ruzt-hal = { path = "../../hal/ruzt-hal", optional = true }
 ruzt-cap = { path = "../../crates/ruzt-cap" }
 ruzt-abi = { path = "../../crates/ruzt-abi" }
@@ -11,7 +12,6 @@ ruzt-elf = { path = "../../crates/ruzt-elf" }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 volatile = "0.4.6"
-spin = { version = "0.9.8", default-features = false, features = ["lazy", "mutex", "once", "spin_mutex"] }
 x86_64 = "0.15.4"
 uart_16550 = "0.3.2"
 bootloader_api = "0.11.15"
@@ -25,6 +25,7 @@ noto-sans-mono-bitmap = { version = "0.3.2", default-features = false, features 
 ruzt-hal-aarch64 = { path = "../../hal/ruzt-hal-aarch64", optional = true }
 
 [features]
+qemu-notification-test = []
 default = ["arch-x86_64"]
 qemu-smoke-test = []
 qemu-rootsrv-test = []

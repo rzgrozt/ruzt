@@ -216,6 +216,10 @@ pub mod console {
     pub const CHECK_BADGE: u64 = 21;
     /// The reply payload contains the invoked endpoint badge as a u64.
     pub const BADGE_CHECKED: u64 = 22;
+    /// Signal the existing delegated notification after a short fixture wait.
+    pub const CHECK_BLOCKING_NOTIFICATION: u64 = 23;
+    /// The console signaled the notification and will send no second signal.
+    pub const BLOCKING_NOTIFICATION_CHECKED: u64 = 24;
 }
 
 /// System-call numbers.
