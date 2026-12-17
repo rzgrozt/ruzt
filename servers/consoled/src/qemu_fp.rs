@@ -10,12 +10,14 @@ struct Observed {
     x87_bits: u64,
     apic_before: u32,
     apic_after: u32,
+    feature_bits: [u32; 2],
 }
 
 const _: () = {
     assert!(core::mem::offset_of!(Observed, x87_bits) == 16);
     assert!(core::mem::offset_of!(Observed, apic_before) == 24);
     assert!(core::mem::offset_of!(Observed, apic_after) == 28);
+    assert!(core::mem::offset_of!(Observed, feature_bits) == 32);
 };
 
 pub(super) fn verify_round_trip() {
@@ -33,6 +35,11 @@ pub(super) fn verify_round_trip() {
     assert!(monotonic_ns().expect("read time after wait") >= deadline);
     assert_eq!(observed.xmm, expected);
     assert_eq!(observed.x87_bits, 1.0_f64.to_bits());
+    const OSXSAVE: u32 = 1 << 27;
+    assert!(
+        observed.feature_bits.iter().all(|bits| bits & OSXSAVE == 0),
+        "OSXSAVE was exposed to the guest task"
+    );
     #[cfg(feature = "qemu-fp-migration-test")]
     assert_ne!(
         observed.apic_before, observed.apic_after,
@@ -61,6 +68,7 @@ unsafe extern "C" fn wait_with_state(
         "mov r9, rdx",
         "mov eax, 1",
         "cpuid",
+        "mov dword ptr [r12 + 32], ecx",
         "shr ebx, 24",
         "mov dword ptr [r12 + 24], ebx",
         "xor edi, edi",
@@ -73,6 +81,7 @@ unsafe extern "C" fn wait_with_state(
         "mov r10, rax",
         "mov eax, 1",
         "cpuid",
+        "mov dword ptr [r12 + 36], ecx",
         "shr ebx, 24",
         "mov dword ptr [r12 + 28], ebx",
         "mov rax, r10",

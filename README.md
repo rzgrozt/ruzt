@@ -174,6 +174,15 @@ this transfer, then checks its separate x87/XMM15 values and continues input.
 This checks forced placement, not natural scheduler placement or encrypted
 volume readiness. AVX and other extended state remain unsupported.
 
+The default migration test uses BIOS and four QEMU TCG vCPUs. The optional
+version boots release-profile kernel and services with OVMF and requires
+hardware-backed KVM plus CET IBT and user shadow stacks. Both verify that
+OSXSAVE remains disabled before and after the user task migrates:
+
+```sh
+cargo test --locked -p boot-x86_64 --test boot_test test_cet_under_kvm_uefi_release_user_fp_migration -- --ignored --exact
+```
+
 The four-vCPU extended-state policy fixture checks that a CPU advertising
 AVX and XSAVE exposes OSXSAVE as disabled to userspace. An ordinary AVX
 instruction must fault with vector 6; the supervisor then reclaims the

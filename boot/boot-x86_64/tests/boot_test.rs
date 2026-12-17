@@ -342,14 +342,49 @@ fn test_x86_preserves_x87_and_xmm_across_a_user_wait() {
 
 #[test]
 fn test_x86_preserves_x87_and_xmm_across_a_migrated_user_wait() {
+    verify_user_fp_migration(false);
+}
+
+#[test]
+#[ignore = "requires OVMF and KVM with host CET support"]
+fn test_cet_under_kvm_uefi_release_user_fp_migration() {
+    verify_user_fp_migration(true);
+}
+
+fn verify_user_fp_migration(require_kvm_cet: bool) {
     let temp = tempfile::tempdir().expect("create migrating FP fixture directory");
-    let disk = build_image(
+    let kernel = if require_kvm_cet {
+        "qemu-rootsrv-test,qemu-user-fp-migration-test,qemu-hardening-test"
+    } else {
+        "qemu-rootsrv-test,qemu-user-fp-migration-test"
+    };
+    let disk = build_firmware_image_profile(
         temp.path(),
-        "qemu-rootsrv-test,qemu-user-fp-migration-test",
+        kernel,
         Services::MigratingFloatingPointConsole,
+        require_kvm_cet,
+        require_kvm_cet,
     );
     let serial_path = temp.path().join("serial.log");
-    let mut vm = start_guest_with_devices(&disk, &serial_path, &["-cpu", "max", "-smp", "4"]);
+    let mut vm = if require_kvm_cet {
+        let (code, vars) = ovmf_firmware();
+        let [first, code_arg, second, vars_arg] =
+            boot_x86_64::ovmf_drives(code, vars, &temp.path().join("vars.fd"))
+                .expect("copy OVMF variables");
+        start_guest_with_devices(
+            &disk,
+            &serial_path,
+            &[
+                "-machine", "q35",
+                "-accel", "kvm",
+                "-cpu", "host",
+                "-smp", "4",
+                &first, &code_arg, &second, &vars_arg,
+            ],
+        )
+    } else {
+        start_guest_with_devices(&disk, &serial_path, &["-cpu", "max", "-smp", "4"])
+    };
     wait_for_serial(
         &mut vm.child,
         &serial_path,
@@ -383,6 +418,10 @@ fn test_x86_preserves_x87_and_xmm_across_a_migrated_user_wait() {
     }
     monitor(&mut vm.child, "quit");
     assert!(vm.child.wait().expect("wait for QEMU").success());
+    if require_kvm_cet {
+        assert_cet(&serial);
+        eprintln!("KVM/CET and optimized OVMF boot: verified ring-3 FP migration");
+    }
 }
 
 #[test]
@@ -1193,7 +1232,17 @@ fn build_firmware_image(
     services: Services,
     uefi: bool,
 ) -> PathBuf {
-    with_guest_artifacts(temp, kernel_feature, services, |_, kernel, programs| {
+    build_firmware_image_profile(temp, kernel_feature, services, uefi, false)
+}
+
+fn build_firmware_image_profile(
+    temp: &Path,
+    kernel_feature: &str,
+    services: Services,
+    uefi: bool,
+    release: bool,
+) -> PathBuf {
+    with_guest_artifacts_profile(temp, kernel_feature, services, release, |_, kernel, programs| {
         let disk_image = temp.join("ruzt-test.img");
         if uefi {
             boot_x86_64::create_uefi_image(&disk_image, kernel, programs)
@@ -1212,6 +1261,16 @@ fn with_guest_artifacts<T>(
     services: Services,
     finish: impl FnOnce(&Path, &Path, &[&str]) -> T,
 ) -> T {
+    with_guest_artifacts_profile(temp, kernel_feature, services, false, finish)
+}
+
+fn with_guest_artifacts_profile<T>(
+    temp: &Path,
+    kernel_feature: &str,
+    services: Services,
+    release: bool,
+    finish: impl FnOnce(&Path, &Path, &[&str]) -> T,
+) -> T {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let kernel_dir = workspace.join("kernel/ruzt-kernel");
     let shared = std::env::var_os("RUZT_QEMU_BUILD_CACHE").map(PathBuf::from);
@@ -1220,7 +1279,9 @@ fn with_guest_artifacts<T>(
         .map(|_| IMAGE_BUILD_SLOT.lock().unwrap_or_else(PoisonError::into_inner));
     let build_dir = shared.unwrap_or_else(|| temp.join("target"));
     assert!(build_dir.is_absolute(), "QEMU build cache must be absolute");
-    let debug_dir = build_dir.join("x86_64-unknown-none/debug");
+    let executable_dir = build_dir
+        .join("x86_64-unknown-none")
+        .join(if release { "release" } else { "debug" });
 
     let mut programs = Vec::new();
     if !matches!(services, Services::None) {
@@ -1238,6 +1299,9 @@ fn with_guest_artifacts<T>(
         build.args(["build", "--locked", "--target", "x86_64-unknown-none", "--target-dir"])
             .arg(&build_dir)
             .current_dir(workspace.join("servers"));
+        if release {
+            build.arg("--release");
+        }
         for program in &programs {
             build.args(["-p", program]);
         }
@@ -1310,7 +1374,8 @@ fn with_guest_artifacts<T>(
         assert!(status.success(), "Boot services build failed: {status}");
     }
 
-    let status = Command::new(env!("CARGO"))
+    let mut build = Command::new(env!("CARGO"));
+    build
         .args([
             "build",
             "--locked",
@@ -1321,9 +1386,11 @@ fn with_guest_artifacts<T>(
             "--target-dir",
         ])
         .arg(&build_dir)
-        .current_dir(&kernel_dir)
-        .status()
-        .expect("Failed to build kernel");
+        .current_dir(&kernel_dir);
+    if release {
+        build.arg("--release");
+    }
+    let status = build.status().expect("Failed to build kernel");
     assert!(status.success(), "Kernel build failed: {status}");
 
     let kernel = if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole) {
@@ -1334,13 +1401,14 @@ fn with_guest_artifacts<T>(
         std::fs::create_dir_all(&payload).expect("create private fixture payload");
         for executable in std::iter::once("ruzt-kernel").chain(programs.iter().copied()) {
             let copy = payload.join(executable);
-            std::fs::copy(debug_dir.join(executable), &copy).expect("copy only fixture executable");
+            std::fs::copy(executable_dir.join(executable), &copy)
+                .expect("copy only fixture executable");
             assert!(Command::new("strip").arg("--strip-debug").arg(copy).status()
                 .expect("GNU strip for TPM fixture").success());
         }
         payload.join("ruzt-kernel")
     } else {
-        debug_dir.join("ruzt-kernel")
+        executable_dir.join("ruzt-kernel")
     };
     finish(&build_dir, &kernel, &programs)
 }
