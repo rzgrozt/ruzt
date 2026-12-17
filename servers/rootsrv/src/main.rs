@@ -3,7 +3,6 @@
 
 extern crate alloc;
 
-#[cfg(feature = "qemu-gpu-test")]
 mod display_service;
 mod block_service;
 mod file_service;
@@ -965,6 +964,8 @@ fn main() -> ! {
     display_service::verify_gpu().expect("supervise GPU fixture");
     block_service::start().expect("start native block service");
     file_service::start().expect("start native filesystem service");
+    #[cfg(not(feature = "qemu-gpu-test"))]
+    let mut gpu = display_service::start_normal();
 
     assert_eq!(
         ruzt_driver_sdk::wait_irq(u64::MAX),
@@ -1010,6 +1011,13 @@ fn main() -> ! {
             count += 1;
             index
         });
+        #[cfg(not(feature = "qemu-gpu-test"))]
+        let gpu_index = gpu.as_ref().map(|gpu| {
+            let index = count;
+            sources[count] = gpu.status_slot();
+            count += 1;
+            index
+        });
         let console_index = console_is_open.then(|| {
             let index = count;
             sources[count] = ROOTSRV_CONSOLE_REPLY;
@@ -1027,6 +1035,11 @@ fn main() -> ! {
         count += 1 + native_count;
         let event = ruzt_ipc::wait_any(&sources[..count]).expect("wait for supervised events");
         let index = event.index as usize;
+        #[cfg(not(feature = "qemu-gpu-test"))]
+        if gpu_index == Some(index) && event.kind == WAIT_PROCESS_EXITED {
+            display_service::handle_exit(&mut gpu);
+            continue;
+        }
         if (input_base..input_base + native_count).contains(&index) {
             ps2_first = true;
             if let Some((source, ev)) = inputs.handle(index - input_base, event) {

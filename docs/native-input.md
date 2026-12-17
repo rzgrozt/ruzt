@@ -56,9 +56,9 @@ cargo test --locked -p boot-x86_64 --test boot_test \
 ```
 
 The normal-image test builds the kernel and services without fixture features.
-BIOS and UEFI run physical-model QEMU input injection; the old PS/2 path works
-with basic firmware when native keyboard initialization fails or the device
-is absent.
+BIOS and UEFI exercise actual QEMU keyboard and mouse devices alongside the
+Rust VirtIO GPU and filesystem services. PS/2 remains usable when native
+keyboard initialization fails or the device is absent.
 
 The fault-injection guest discovers the pointer before the keyboard. It checks that
 a driver cannot send control, receive its event stream, or enumerate PCI; that
