@@ -1,5 +1,5 @@
 //! Test-only wake placement for one ring-3 task's empty, timed wait.
-use super::{current_cpu, lock_scheduler, Scheduler, ThreadId, CPU_SLOTS};
+use super::{current_cpu, lock_scheduler, Scheduler, ThreadId, ThreadState, CPU_SLOTS};
 
 pub(super) fn arm(sched: &mut Scheduler, id: ThreadId, origin: usize) -> Option<usize> {
     let user = sched.threads[id].user.as_ref()?;
@@ -25,6 +25,16 @@ pub(super) fn verify_resume(id: ThreadId, origin: usize, destination: usize) {
     let sched = guard.as_mut().expect("scheduler initialized");
     assert_eq!(current_cpu(), destination);
     assert_eq!(sched.cpu(destination).current, id);
+    assert!(
+        sched.threads.iter().any(|thread| {
+            thread
+                .user
+                .as_ref()
+                .is_some_and(|user| user.name == "rootsrv")
+                && matches!(thread.state, ThreadState::BlockedRecv(_))
+        }),
+        "peer must have an outstanding receive while the console migrates"
+    );
     sched.threads[id].migratable = true;
     crate::serial_println!("SMP ring-3 timed wait migrated from CPU {origin} to CPU {destination}");
 }

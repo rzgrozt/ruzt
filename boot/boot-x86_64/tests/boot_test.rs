@@ -369,6 +369,7 @@ fn test_x86_preserves_x87_and_xmm_across_a_migrated_user_wait() {
             "SMP initialized 3 secondary CPUs",
             "SMP ring-3 timed wait migrated from CPU",
             "consoled: preserved x87 and XMM15 across different APIC IDs",
+            "rootsrv: preserved its own x87 and XMM15 across the console IPC",
             "rootsrv: notification transferred and revoked across capability spaces",
             "rootsrv: Space key received",
         ],
@@ -376,6 +377,7 @@ fn test_x86_preserves_x87_and_xmm_across_a_migrated_user_wait() {
     for line in serial.lines().filter(|line| {
         line.starts_with("SMP ring-3 timed wait migrated")
             || line.starts_with("consoled: preserved x87 and XMM15 across different APIC IDs")
+            || line.starts_with("rootsrv: preserved its own x87 and XMM15 across the console IPC")
     }) {
         eprintln!("{line}");
     }
@@ -1252,7 +1254,7 @@ fn with_guest_artifacts<T>(
             }
             Services::FloatingPointConsole => build.args(["--features", "consoled/qemu-fp-test"]),
             Services::MigratingFloatingPointConsole => {
-                build.args(["--features", "consoled/qemu-fp-migration-test"])
+                build.args(["--features", "consoled/qemu-fp-migration-test,rootsrv/qemu-fp-peer-test"])
             }
             Services::FaultingConsole => build.args(["--features", "consoled/qemu-fault-test"]),
             Services::ExtendedStateConsole => {

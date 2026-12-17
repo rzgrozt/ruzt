@@ -10,6 +10,8 @@ mod broker_fixture;
 mod file_service;
 mod input_service;
 mod pci_service;
+#[cfg(feature = "qemu-fp-peer-test")]
+mod qemu_fp_peer;
 mod tile;
 
 use ruzt_abi::{
@@ -139,8 +141,13 @@ fn greet_via_console() -> Result<(), ErrorCode> {
         badge: 0,
     };
     ruzt_ipc::send(ROOTSRV_CONSOLE_REQUEST, &request)?;
+    #[cfg(feature = "qemu-fp-peer-test")]
+    qemu_fp_peer::receive(&mut reply)?;
+    #[cfg(not(feature = "qemu-fp-peer-test"))]
     ruzt_ipc::recv(ROOTSRV_CONSOLE_REPLY, &mut reply)?;
     assert_eq!(reply.label, console::REVOKED);
+    #[cfg(feature = "qemu-fp-peer-test")]
+    write_line("rootsrv: preserved its own x87 and XMM15 across the console IPC");
     write_line("rootsrv: notification transferred and revoked across capability spaces");
     write_line("rootsrv: shared frame mapped read-only by console and unmapped on revocation");
     write_line("rootsrv: console allocation and mapping revoked through its Untyped budget");

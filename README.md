@@ -169,7 +169,8 @@ word, XMM0, XMM15 and MXCSR. The marker requires at least one tested worker
 to resume on a different CPU. A separate four-vCPU ring-3 fixture routes an
 ordinary timed wait's wake-up to another CPU using a test-only scheduling
 hook. The console verifies its own x87/XMM15 values and different APIC IDs
-before and after the system call; the supervisor continues IPC and input.
+before and after the system call. The peer's receive remains blocked during
+this transfer, then checks its separate x87/XMM15 values and continues input.
 This checks forced placement, not natural scheduler placement or encrypted
 volume readiness. AVX and other extended state remain unsupported.
 
