@@ -1,4 +1,5 @@
 //! Minimal EL1 state and identity mappings for the QEMU virt bootstrap only.
+use crate::boot_image::{InitialImage, Page, APP_MIN, STACK};
 use core::{
     arch::{asm, global_asm},
     fmt::{self, Write},
@@ -69,15 +70,13 @@ unsafe fn entry(table: *mut Table, index: usize, descriptor: u64) {
     unsafe { table.cast::<u64>().add(index).write(descriptor) };
 }
 
-fn enable_identity_map(platform: &crate::fdt::Platform) {
+fn enable_identity_map(platform: &crate::fdt::Platform, image: &InitialImage) {
     let text = (&raw const __text_start).addr();
     let ro = (&raw const __ro_start).addr();
     let rw = (&raw const __rw_start).addr();
     let end = (&raw const __image_end).addr();
-    let user = crate::boot_user::layout();
-    assert!(RAM <= text && text < ro && ro <= rw && rw < user.text.start);
-    assert_eq!(end, user.stack.end);
-    assert!(end <= RAM + 0x20_0000);
+    assert!(RAM <= text && text < ro && ro <= rw && rw < end && end <= APP_MIN);
+    const { assert!(STACK.end <= RAM + 0x20_0000) };
     let (l1, l2_device, l2_ram, l3_uart, l3_image) = (
         &raw mut L1,
         &raw mut L2_DEVICE,
@@ -112,13 +111,7 @@ fn enable_identity_map(platform: &crate::fdt::Platform) {
         }
         entry(l2_ram, 0, l3_image.addr() as u64 | TABLE);
         for page in (text..end).step_by(PAGE) {
-            let protection = if user.text.contains(&page) {
-                USER_ACCESS | READ_ONLY | PXN
-            } else if user.stack.contains(&page) {
-                USER_ACCESS | UXN | PXN
-            } else if page >= user.text.end {
-                continue; // stack guard
-            } else if page < ro {
+            let protection = if page < ro {
                 READ_ONLY | UXN
             } else if page < rw {
                 READ_ONLY | PXN | UXN
@@ -131,6 +124,32 @@ fn enable_identity_map(platform: &crate::fdt::Platform) {
                 page as u64 | TABLE | AF | INNER_SHAREABLE | NORMAL_MEMORY | protection,
             );
         }
+        for (index, kind) in image.pages.iter().enumerate() {
+            let address = APP_MIN + index * PAGE;
+            let permissions = match kind {
+                Page::Absent => continue,
+                Page::ReadOnly => USER_ACCESS | READ_ONLY | UXN | PXN,
+                Page::ReadWrite => USER_ACCESS | UXN | PXN,
+                Page::Execute => USER_ACCESS | READ_ONLY | PXN,
+            };
+            entry(
+                l3_image,
+                (address - RAM) / PAGE,
+                address as u64 | TABLE | AF | INNER_SHAREABLE | NORMAL_MEMORY | permissions,
+            );
+        }
+        entry(
+            l3_image,
+            (STACK.start - RAM) / PAGE,
+            STACK.start as u64
+                | TABLE
+                | AF
+                | INNER_SHAREABLE
+                | NORMAL_MEMORY
+                | USER_ACCESS
+                | UXN
+                | PXN,
+        );
 
         // MAIR[0]=Device-nGnRnE; MAIR[1]=normal write-back, RW allocate.
         // 4 GiB VA, 4 KiB granules, inner-shareable WB walks, TTBR1 disabled.
@@ -139,6 +158,9 @@ fn enable_identity_map(platform: &crate::fdt::Platform) {
         const SCTLR: u64 = 0x30d0_0800 | (1 << 19) | (1 << 12) | (1 << 2) | 1;
         asm!(
             "dsb sy",
+            "ic iallu",
+            "dsb sy",
+            "isb",
             "msr mair_el1, {mair}",
             "msr tcr_el1, {tcr}",
             "msr ttbr0_el1, {table}",
@@ -180,7 +202,7 @@ fn mapped<const WRITE: bool, const EL0: bool>(address: usize) -> bool {
     par & 1 == 0
 }
 
-fn check_early_map() {
+fn check_early_map(image: &InitialImage) {
     let text = (&raw const __text_start).addr();
     let ro = (&raw const __ro_start).addr();
     let rw = (&raw const __rw_start).addr();
@@ -190,9 +212,8 @@ fn check_early_map() {
     assert!(!mapped::<false, true>(text) && !mapped::<false, true>(rw));
     assert!(!mapped::<false, true>(UART));
     assert!(!mapped::<false, false>(RAM) && !mapped::<false, false>(UART + PAGE));
-    let user = crate::boot_user::layout();
-    assert!(mapped::<false, true>(user.text.start) && !mapped::<true, true>(user.text.start));
-    assert!(mapped::<true, true>(user.stack.start) && !mapped::<false, true>(user.text.end));
+    assert!(mapped::<false, true>(image.entry) && !mapped::<true, true>(image.entry));
+    assert!(mapped::<true, true>(STACK.start) && !mapped::<false, true>(STACK.start - PAGE));
 }
 
 fn discover_platform() -> crate::fdt::Platform {
@@ -221,12 +242,18 @@ extern "C" fn rust_entry() -> ! {
         "ruzt-aarch64: FDT RAM {:#x}..{:#x}, GICv3 redistributor at {:#x}, virtual timer INTID {}",
         platform.ram.start, platform.ram.end, platform.gicr.start, platform.virtual_timer_intid,
     );
-    enable_identity_map(&platform);
+    let image = InitialImage::stage(platform.ram).expect("invalid initial AArch64 ELF");
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: staged separate native ELF at {:#x}",
+        image.entry
+    );
+    enable_identity_map(&platform, &image);
     let sctlr: u64;
     // SAFETY: This is an EL1 status read after installing TTBR0_EL1.
     unsafe { asm!("mrs {sctlr}, sctlr_el1", sctlr = out(reg) sctlr, options(nomem, nostack)) };
     assert_eq!(sctlr & ((1 << 19) | 1), (1 << 19) | 1);
-    check_early_map();
+    check_early_map(&image);
     let _ = writeln!(
         Serial,
         "ruzt-aarch64: EL1 MMU active with Device PL011 and W^X image pages"
@@ -248,7 +275,7 @@ extern "C" fn rust_entry() -> ! {
         Serial,
         "ruzt-aarch64: two EL1 stacks resumed both continuations"
     );
-    crate::boot_user::verify_el0();
+    crate::boot_user::verify_el0(&image);
     let _ = writeln!(Serial, "ruzt-aarch64: bootstrap complete");
     // SAFETY: QEMU virt (nonsecure, virtualization=off) offers the PSCI
     // HVC conduit to its EL1 guest. SYSTEM_OFF takes no pointer arguments.

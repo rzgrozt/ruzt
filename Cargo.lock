@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "aarch64-probe"
+version = "0.1.0"
+dependencies = [
+ "ruzt-abi",
+]
+
+[[package]]
 name = "aead"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -136,6 +143,8 @@ name = "boot-aarch64"
 version = "0.1.0"
 dependencies = [
  "ruzt-abi",
+ "ruzt-cap",
+ "ruzt-elf",
  "ruzt-hal",
  "ruzt-hal-aarch64",
 ]

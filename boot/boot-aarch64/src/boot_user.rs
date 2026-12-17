@@ -1,39 +1,20 @@
-//! Isolated native EL0 bootstrap exercise. This is not a task loader,
-//! scheduler, or multi-process address-space implementation.
+//! Initial staged ELF task and its narrowly scoped native EL0 ABI exercise.
+//! This is not general process creation, scheduling, or an IPC object table.
 use crate::bare::Serial;
-use core::{arch::global_asm, fmt::Write, ops::Range};
-use ruzt_abi::{ErrorCode, SyscallNumber, PROCESS_EXITED, PROCESS_FAULTED};
+use crate::boot_image::{InitialImage, STACK};
+use core::{
+    arch::global_asm,
+    fmt::Write,
+    sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+};
+use ruzt_abi::{CapOp, CapRights, ErrorCode, SyscallNumber, PROCESS_EXITED, PROCESS_FAULTED};
+use ruzt_cap::{CapSlot, CapType, NotificationId, NULL_SLOT};
 
-global_asm!(
-    include_str!("user.S"),
-    debug_putchar = const SyscallNumber::DebugPutChar as u64,
-    not_implemented = const ErrorCode::NotImplemented as u64,
-    exit = const SyscallNumber::Exit as u64,
-);
+global_asm!(include_str!("user.S"));
 
 unsafe extern "C" {
-    static __user_text_start: u8;
-    static __user_text_end: u8;
-    static __user_code_end: u8;
-    static __user_stack_bottom: u8;
-    static __user_stack_top: u8;
-    static boot_user_normal: u8;
-    static boot_user_fault: u8;
     static resume_boot_kernel: u8;
-
-    fn enter_boot_user(entry: usize, stack: usize) -> u64;
-}
-
-pub(super) struct UserLayout {
-    pub text: Range<usize>,
-    pub stack: Range<usize>,
-}
-
-pub(super) fn layout() -> UserLayout {
-    UserLayout {
-        text: (&raw const __user_text_start).addr()..(&raw const __user_text_end).addr(),
-        stack: (&raw const __user_stack_bottom).addr()..(&raw const __user_stack_top).addr(),
-    }
+    fn enter_boot_user(entry: usize, stack: usize, mode: u64, write: u64, read: u64) -> u64;
 }
 
 #[repr(C)]
@@ -52,12 +33,38 @@ const _: () = assert!(core::mem::offset_of!(UserFrame, sp) == 272);
 const EL1H_MASKED: u64 = 0x3c5;
 const SVC64: u32 = 0x15;
 const BRK64: u32 = 0x3c;
+const NOTIFICATION: NotificationId = NotificationId(1);
+const SIGNAL_SLOT: u64 = 1;
+const READ_SLOT: u64 = 2;
+const INITIAL: [CapSlot; 3] = [
+    NULL_SLOT,
+    CapSlot {
+        cap_type: CapType::Notification(NOTIFICATION),
+        rights: CapRights::WRITE,
+        badge: 0,
+    },
+    CapSlot {
+        cap_type: CapType::Notification(NOTIFICATION),
+        rights: CapRights::READ,
+        badge: 0,
+    },
+];
+
+static TEXT_START: AtomicUsize = AtomicUsize::new(0);
+static TEXT_END: AtomicUsize = AtomicUsize::new(0);
+static GRANTS_LIVE: AtomicU32 = AtomicU32::new(0);
+static PENDING: AtomicBool = AtomicBool::new(false);
+static SIGNALS: AtomicU32 = AtomicU32::new(0);
+static RIGHTS_DENIALS: AtomicU32 = AtomicU32::new(0);
+static INVALID_CAPS: AtomicU32 = AtomicU32::new(0);
+static UNKNOWN_CALLS: AtomicU32 = AtomicU32::new(0);
 
 const fn status(kind: u32, detail: u32) -> u64 {
     ((kind as u64) << 32) | detail as u64
 }
 
 fn terminate(frame: &mut UserFrame, value: u64) {
+    GRANTS_LIVE.store(0, Ordering::Relaxed);
     frame.gpr = [0; 31];
     frame.gpr[0] = value;
     frame.sp = 0;
@@ -65,18 +72,39 @@ fn terminate(frame: &mut UserFrame, value: u64) {
     frame.spsr = EL1H_MASKED;
 }
 
+fn invoke_cap(slot: u64, operation: u64) -> ErrorCode {
+    let cap = usize::try_from(slot)
+        .ok()
+        .and_then(|index| INITIAL.get(index))
+        .filter(|entry| entry.cap_type == CapType::Notification(NOTIFICATION));
+    let Some(cap) = cap.filter(|_| GRANTS_LIVE.load(Ordering::Relaxed) != 0) else {
+        INVALID_CAPS.fetch_add(1, Ordering::Relaxed);
+        return ErrorCode::InvalidCap;
+    };
+    if operation != CapOp::Signal as u64 {
+        return ErrorCode::NotImplemented;
+    }
+    if !cap.rights.contains(CapRights::WRITE) {
+        RIGHTS_DENIALS.fetch_add(1, Ordering::Relaxed);
+        return ErrorCode::CapRightsViolation;
+    }
+    PENDING.store(true, Ordering::Relaxed);
+    SIGNALS.fetch_add(1, Ordering::Relaxed);
+    ErrorCode::Ok
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn boot_el0_dispatch(frame: &mut UserFrame) {
-    let user = layout();
     let syndrome = (frame.esr >> 26) as u32;
     let instruction = frame.elr as usize;
     let stack = frame.sp as usize;
+    let execute = TEXT_START.load(Ordering::Relaxed)..TEXT_END.load(Ordering::Relaxed);
 
     if frame.spsr & 0xf != 0
         || !instruction.is_multiple_of(4)
-        || !((user.text.start..(&raw const __user_code_end).addr()).contains(&instruction))
+        || !execute.contains(&instruction)
         || !stack.is_multiple_of(16)
-        || !(user.stack.start..=user.stack.end).contains(&stack)
+        || !(STACK.start..=STACK.end).contains(&stack)
         || syndrome != SVC64
         || frame.esr & 0xffff != 0
     {
@@ -85,6 +113,7 @@ extern "C" fn boot_el0_dispatch(frame: &mut UserFrame) {
     }
 
     frame.gpr[0] = match SyscallNumber::from(frame.gpr[8]) {
+        SyscallNumber::Invoke => invoke_cap(frame.gpr[0], frame.gpr[1]) as u64,
         SyscallNumber::DebugPutChar => match u8::try_from(frame.gpr[0]) {
             Ok(byte) if byte.is_ascii_graphic() || byte == b' ' => {
                 let _ = Serial.write_char(char::from(byte));
@@ -100,40 +129,44 @@ extern "C" fn boot_el0_dispatch(frame: &mut UserFrame) {
             terminate(frame, result);
             return;
         }
-        _ => ErrorCode::NotImplemented as u64,
+        _ => {
+            UNKNOWN_CALLS.fetch_add(1, Ordering::Relaxed);
+            ErrorCode::NotImplemented as u64
+        }
     };
 }
 
-pub(super) fn verify_el0() {
-    let user = layout();
-    for (entry, expected) in [
-        (
-            (&raw const boot_user_normal).addr(),
-            status(PROCESS_EXITED, 0),
-        ),
-        (
-            (&raw const boot_user_fault).addr(),
-            status(PROCESS_FAULTED, BRK64),
-        ),
+pub(super) fn verify_el0(image: &InitialImage) {
+    TEXT_START.store(image.executable.start, Ordering::Relaxed);
+    TEXT_END.store(image.executable.end, Ordering::Relaxed);
+    for (mode, expected) in [
+        (0, status(PROCESS_EXITED, 0)),
+        (1, status(PROCESS_FAULTED, BRK64)),
     ] {
-        assert!(user.text.contains(&entry));
-        // SAFETY: The bootstrap owns the one mapped user stack page and has
-        // no concurrent thread. Entry and the supervisor continuation are
-        // immutable assembly symbols with the checked user/kernel mappings.
+        // SAFETY: The bootstrap owns the mapped user stack page. Entry
+        // points at file-backed executable bytes validated by the loader.
+        // This fixture has no concurrent execution and keeps IRQ masked.
+        GRANTS_LIVE.store(u32::from(mode == 0), Ordering::Relaxed);
         let observed = unsafe {
-            core::ptr::write_bytes(user.stack.start as *mut u8, 0, user.stack.len());
-            enter_boot_user(entry, user.stack.end)
+            core::ptr::write_bytes(STACK.start as *mut u8, 0, STACK.len());
+            enter_boot_user(image.entry, STACK.end, mode, SIGNAL_SLOT, READ_SLOT)
         };
         assert_eq!(observed, expected);
-        if expected == status(PROCESS_EXITED, 0) {
+        assert_eq!(GRANTS_LIVE.load(Ordering::Relaxed), 0);
+        if mode == 0 {
+            assert!(PENDING.swap(false, Ordering::Relaxed));
+            assert_eq!(SIGNALS.load(Ordering::Relaxed), 1);
+            assert_eq!(RIGHTS_DENIALS.load(Ordering::Relaxed), 1);
+            assert_eq!(INVALID_CAPS.load(Ordering::Relaxed), 1);
+            assert_eq!(UNKNOWN_CALLS.load(Ordering::Relaxed), 1);
             let _ = writeln!(
                 Serial,
-                "\nruzt-aarch64: EL0 SVC returned and Exit resumed EL1"
+                "\nruzt-aarch64: native ELF verified data, denied rights and returned through SVC"
             );
         } else {
             let _ = writeln!(
                 Serial,
-                "ruzt-aarch64: EL0 synchronous fault contained in EL1"
+                "ruzt-aarch64: native ELF synchronous fault contained in EL1"
             );
         }
     }

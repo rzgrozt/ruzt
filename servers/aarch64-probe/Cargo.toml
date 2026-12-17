@@ -1,0 +1,7 @@
+[package]
+name = "aarch64-probe"
+version = "0.1.0"
+edition = "2021"
+
+[target.'cfg(all(target_arch = "aarch64", target_os = "none"))'.dependencies]
+ruzt-abi = { path = "../../crates/ruzt-abi" }

@@ -15,11 +15,11 @@ enter_boot_user:
     msr tpidr_el0, xzr
     msr tpidrro_el0, xzr
     msr cpacr_el1, xzr
-    mov x2, #0x3c0               // EL0t; asynchronous exception masks retained.
-    msr spsr_el1, x2
-    mov x0, xzr
-    mov x1, xzr
-    mov x2, xzr
+    mov x0, x2                  // Fixture launch mode.
+    mov x1, x3                  // Initial signal capability slot.
+    mov x2, x4                  // Initial read-only capability slot.
+    mov x9, #0x3c0              // EL0t; asynchronous exception masks retained.
+    msr spsr_el1, x9
     mov x3, xzr
     mov x4, xzr
     mov x5, xzr
@@ -115,40 +115,3 @@ boot_el0_vector:
     add sp, sp, #288
     eret
 .size boot_el0_vector, . - boot_el0_vector
-
-// User code and its stacks occupy separate, page-sized ELF segments.
-.section .user.text, "ax"
-.global boot_user_normal
-boot_user_normal:
-    stp x19, x20, [sp, #-16]!
-    mov x19, #0x5221
-    mov x20, #0x8612
-    mov x0, #'U'
-    mov x8, #{debug_putchar}
-    svc #0
-    cbnz x0, .Luser_fail
-    mov x8, #0xffff
-    svc #0
-    cmp x0, #{not_implemented}
-    b.ne .Luser_fail
-    mov x9, #0x5221
-    cmp x19, x9
-    b.ne .Luser_fail
-    mov x9, #0x8612
-    cmp x20, x9
-    b.ne .Luser_fail
-    ldp x19, x20, [sp], #16
-    mov x0, xzr
-    mov x8, #{exit}
-    svc #0
-    brk #0x791
-.Luser_fail:
-    mov x0, #1
-    mov x8, #{exit}
-    svc #0
-    brk #0x792
-
-.global boot_user_fault
-boot_user_fault:
-    brk #0x793
-    brk #0x794

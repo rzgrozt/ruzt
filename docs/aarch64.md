@@ -15,37 +15,45 @@ translations. No in-use FDT data are needed after enabling translation.
 The assembly entry installs a private aligned stack and exception vectors,
 then enters freestanding Rust. Bootstrap translation maps only the text,
 read-only data, writable data/stack, one PL011 Device page, and three GICv3
-Device pages. The only EL0 mappings are one read-only executable fixture page
-and its separate writable, non-executable stack page. A guard page is unmapped.
-Architectural translation queries check samples of those permissions without
-dereferencing invalid addresses. The guest prints
+Device pages. The only EL0 mappings belong to the separately built
+`aarch64-probe` ELF: validated program pages and its writable, non-executable
+stack. A guard page is unmapped. Architectural translation queries check
+samples of those permissions without dereferencing invalid addresses. The guest prints
 through PL011 after enabling translation, verifies a designated AArch64
 `BRK` resumes from its handler, and then receives two successive one-shot
 virtual timer IRQs through GICv3. The IRQ vector saves the interrupted integer
 registers, clears the timer source before ending the interrupt, and returns
 to EL1. Two cooperative kernel continuations switch between private stacks
 twice using the HAL's AAPCS64 soft-float switch, without a scheduler or address
-space change. The kernel then enters the bounded EL0 fixture, handles
-`SVC #0` (`x8` number, `x0` result) using the existing native
-`DebugPutChar` and `Exit` numbers, rejects unsupported operations, and resumes
-EL1 after a separate EL0 breakpoint fault. The smoke uses one translation
-root, masks asynchronous EL0 interrupts and disables EL0 FP/SIMD.
-There is no ELF loader, concurrent EL0 scheduling, per-process address space,
-capability syscall or SPI routing on AArch64 yet. Finally PSCI powers off the
-guest cleanly.
+space change. The fixture packages a separate static ARM ELF in a reserved
+RAM window. The kernel checks the ELF64 machine, bounded/nonoverlapping
+segments, file-backed entry and W^X before copying it and zero-filling BSS.
+The user artifact verifies initialized and zeroed data, invokes its seeded
+notification's signal right, and observes denial for a read-only alias and an
+invalid slot. It uses the existing syscall numbers with `SVC #0` (`x8` number,
+`x0` result), verifies an unknown syscall returns `NotImplemented`, and
+returns to EL1 from both exit and a separate EL0 breakpoint.
+
+This uses one translation root plus a bounded initial-task image loader
+(no relocations, interpreter, TLS or general spawn). Asynchronous EL0
+interrupts and EL0 FP/SIMD are disabled. Concurrent EL0 scheduling,
+per-process address spaces, general capability IPC, and SPI routing
+are not implemented. PSCI powers off the guest cleanly.
 
 ## Verify
 
 With the pinned toolchain, GNU `timeout`, and QEMU's AArch64 system emulator:
 
 ```sh
-cargo build --locked -p boot-aarch64 --target aarch64-unknown-none-softfloat
+cargo build --locked -p boot-aarch64 -p aarch64-probe --target aarch64-unknown-none-softfloat
 cargo test --locked -p boot-aarch64 --test qemu_boot -- --ignored --nocapture
 ```
 
 Set `QEMU_SYSTEM_AARCH64` to an absolute emulator path if it is not on
-`PATH`. The test verifies ordered guest markers and a successful power-off;
-a host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
+`PATH`. The test builds both ELF images, supplies the separate probe to the
+guest, and verifies ordered markers and a successful power-off. Do not run
+the kernel ELF alone and expect it to find the required probe handoff.
+A host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
 `aarch64-unknown-none-softfloat` target, not the legacy custom JSON.
 
 ## Next kernel checkpoints

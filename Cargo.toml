@@ -21,6 +21,7 @@ members = [
     "crates/ruzt-fs-protocol",
     "crates/ruzt-fs-client",
     "servers/rootsrv",
+    "servers/aarch64-probe",
     "servers/consoled",
     "servers/entropyprobe",
     "servers/pcid",
