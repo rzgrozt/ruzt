@@ -37,3 +37,33 @@ manager, or graphical shell belongs in this milestone.
 
 See [the existing foundations](pre-desktop.md), [test entry points](x86-kernel-verification.md),
 [sealed record design](storage-sealing.md), and [checkpoint prototype](sealed-checkpoint.md).
+
+## Scope of the supported milestone
+
+The x86-64 desktop foundation is the native Q35 virtual machine: ordinary
+BIOS/UEFI boot, isolated storage/input/display services, CPU and capability
+isolation, and opt-in measured encrypted storage. Supervised storage is
+separate from the default volatile boot. The frozen kernel tests verify
+software scanout and input events, not a compositor, GPU acceleration,
+or a desktop session.
+
+AArch64 QEMU virt is a deliberately smaller kernel backend with real EL0
+execution, timer and notification lifecycle, firmware-aware frame placement,
+scrubbed task-frame reuse, and secondary CPU/IPI bring-up. It does not yet
+provide a general dynamic page-table allocator, the full x86 user ABI,
+secondary-CPU process scheduling/remote TLB shootdown, or the native
+VirtIO/storage stack. See [the AArch64 capability and test scope](aarch64.md).
+
+Use the local verification commands from the repository root:
+
+```sh
+cargo fmt --all -- --check
+tools/verify-x86-kernel.sh --cet --tpm --signed-tpm
+tools/verify-aarch64-kernel.sh
+```
+
+Opt into the x86 verification command's hardware-assisted and TPM fixtures only with the
+[listed dependencies](x86-kernel-verification.md). Those storage checks use
+disposable images and a private software TPM. They do not claim physical
+firmware compatibility, TPM transport protection against a hostile host,
+physical power-loss guarantees, or a user-facing installer or credential UI.
