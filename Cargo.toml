@@ -18,6 +18,7 @@ members = [
     "crates/ruzt-volume",
     "crates/ruzt-tpm2",
     "crates/ruzt-seal",
+    "crates/ruzt-enrollment",
     "crates/ruzt-sealed-checkpoint",
     "tools/ruzt-image",
     "crates/ruzt-fs-protocol",

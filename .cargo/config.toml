@@ -5,6 +5,10 @@ bindeps = true
 runner = "bootimage runner"
 
 [target.x86_64-unknown-none]
-# RustCrypto's AES-NI intrinsics cannot lower under the pinned LLVM soft-float ABI.
-# Select its constant-time software implementation without changing the target ABI.
-rustflags = ["--cfg", 'aes_backend="soft"']
+# The pinned LLVM soft-float x86 ABI cannot lower optional crypto SIMD
+# intrinsics. Use upstream constant-time software implementations here only.
+rustflags = [
+    "--cfg", 'aes_backend="soft"',
+    "--cfg", 'sha2_backend="soft"',
+    "--cfg", 'curve25519_dalek_backend="serial"',
+]

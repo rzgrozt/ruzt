@@ -50,3 +50,18 @@ Default trustd and unlockd binaries require a separate read-only 97-byte `Enroll
 This is the production-format service contract, not an installer. Connecting a verified enrollment source and an authenticated local operator interaction remains separate work.
 
 A separate disposable Q35 guest builds trustd and unlockd **without either fixture feature**. Its authorized read-only enrollment allows explicit offline recovery of the correct master, checked against an authenticated record. Missing or malformed enrollment, altered volume/Header, weaker normal PCR selector, changed seed handle and unauthorized recovery leave no usable key handoff. The default broker rejects the fixture-only startup label and an out-of-namespace NV index with its explicit configuration-refusal status, before requesting any TPM mapping. This test verifies actual guest configuration enforcement and default recovery, not a default normal unseal on the signed UEFI chain, and it does not attach a TPM.
+
+### Detached enrollment verification
+
+`ruzt-enrollment` verifies one exact 193-byte public record before a trusted supervisor creates the read-only service grant. The first 129 bytes are the exact Pure Ed25519 message ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)):
+
+- `RZENV001` (8 bytes; domain and envelope version)
+- Provisioned realm identifier (16 bytes)
+- Nonzero enrollment epoch (8-byte little-endian)
+- Canonical Ruzt `Enrollment` (97 bytes)
+
+The remaining 64 bytes are the Ed25519 signature. The envelope never contains a key selected by its sender. Pin the offline signer's 32-byte compressed verifying key, expected realm, expected volume and exact trusted enrollment epoch independently (e.g. in authenticated boot policy). Reject unsigned media, downgrade, and key substitution. Replay after an independently pinned epoch transition fails; cold boots at the same authorized epoch are intentionally idempotent. Replacing or rolling back the trusted pins, verified boot chain, or full TPM state is outside this verifier.
+
+The supervisor calls `verify_detached` on the bounded public record with its pins, then copies the returned `VerifiedEnrollment::descriptor_bytes()` into a fresh frame it owns. Only READ rights for that frame are delivered through the private trustd/unlockd bootstrap session. A capability does not magically label arbitrary medium bytes as verified; only the trusted receiver of this type grants access. Do not bake the detached record back into the bytes whose measurement determines its TPM policy. Pin the signer and scope first, measure the signed boot capsule, enroll its policy, then sign and deliver the detached public record.
+
+The crate uses allocation-free maintained [ed25519-dalek](https://docs.rs/ed25519-dalek/3.0.0/ed25519_dalek/) strict verification (weak keys rejected; no legacy, prehash, or batch modes). The freestanding x86 target chooses upstream SHA-2 software and Dalek serial backends, not an ABI with SIMD registers. Tests include an independent OpenSSL signature, wrong key, point/key length, all bytes altered/truncated, invalid descriptors signed by the right key, and realm/volume/epoch substitution. The library has no persistent signing-key handling.

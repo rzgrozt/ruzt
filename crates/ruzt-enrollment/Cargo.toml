@@ -1,0 +1,12 @@
+[package]
+name = "ruzt-enrollment"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ruzt-abi = { path = "../ruzt-abi" }
+ed25519-dalek = { version = "3.0.0", default-features = false }
+
+[dev-dependencies]
+rand_core = { version = "0.9", features = ["os_rng"] }
