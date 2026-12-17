@@ -8,7 +8,7 @@ use ruzt_abi::{CapRights, ErrorCode, IpcMessage};
 use ruzt_fs_protocol::Status;
 use ruzt_seal::{MasterKey, AUTHORIZED_HANDOFF_BYTES};
 use ruzt_volume::{
-    sealed::{Error, Volume},
+    sealed::{Commitment, Error, Volume},
     BLOCK_BYTES,
 };
 use zeroize::Zeroizing;
@@ -38,14 +38,21 @@ pub(super) fn mount(disk: Disk) -> BrokeredVolume {
     let message = event.message;
     if (
         message.label,
-        message.length,
         message.cap_count,
         message.flags,
         message.sender_badge,
-    ) != (BIND, 0, 4, 0, 0)
+    ) != (BIND, 4, 0, 0)
     {
         deny();
     }
+    let expected = match usize::from(message.length) {
+        ruzt_abi::trust::COMMITMENT_BYTES => Some(
+            Commitment::from_trusted_bytes(&message.data[..ruzt_abi::trust::COMMITMENT_BYTES])
+                .unwrap_or_else(|| deny()),
+        ),
+        0 if cfg!(feature = "qemu-sealed-brokered-test") => None,
+        _ => deny(),
+    };
     for (i, (cap, expected)) in message
         .caps
         .iter()
@@ -84,7 +91,10 @@ pub(super) fn mount(disk: Disk) -> BrokeredVolume {
     // them as an anchor. The unlock worker already authenticated the header
     // using a separately established expected volume identity and policy.
     let header_block = disk.0.checked_sub(2).unwrap_or_else(|| deny());
-    let anchor = RemoteAnchor::new(expect);
+    if expected.is_some_and(|root| root.volume_id() != expect) {
+        deny();
+    }
+    let anchor = RemoteAnchor::new(expect, expected);
     let volume = Volume::mount(Disk(header_block), anchor, master).unwrap_or_else(|_| deny());
     ruzt_runtime::debug_print(format_args!(
         "filesrv: sealed native volume verified through an authorized broker\n"

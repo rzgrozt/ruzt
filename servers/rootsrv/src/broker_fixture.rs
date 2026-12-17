@@ -223,6 +223,7 @@ fn open_session() -> Result<super::file_service::BrokeredSession, ErrorCode> {
         reply: slot(REPLY),
         publish: slot(PUBLISH),
         custody: slot(CUSTODY),
+        anchored: None,
     })
 }
 

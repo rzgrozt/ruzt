@@ -28,15 +28,17 @@ impl From<ErrorCode> for BrokerError {
 pub(super) struct RemoteAnchor {
     expected_volume: VolumeId,
     poisoned: bool,
+    first: Option<Commitment>,
 }
 
 impl RemoteAnchor {
     /// Only called after receiving the dedicated session grants from the
     /// authenticated supervisor and copying the separately authorized unlock.
-    pub(super) fn new(expected_volume: VolumeId) -> Self {
+    pub(super) fn new(expected_volume: VolumeId, first: Option<Commitment>) -> Self {
         Self {
             expected_volume,
             poisoned: false,
+            first,
         }
     }
     fn exchange(&mut self, label: u64) -> Result<IpcMessage, BrokerError> {
@@ -83,22 +85,23 @@ impl Anchor for RemoteAnchor {
     type Error = BrokerError;
     fn load(&mut self) -> Result<Option<Commitment>, Self::Error> {
         let reply = self.exchange(trust::GET_ANCHOR)?;
-        if let Ok(decoded) = trust::decode_anchor_reply(&reply) {
-            return match decoded {
-                None => Ok(None),
-                Some(root) if root.volume_id == self.expected_volume => {
-                    Commitment::from_trusted_bytes(&root.encode())
-                        .map(Some)
-                        .ok_or(BrokerError::Invalid)
-                }
-                _ => {
-                    self.poisoned = true;
-                    Err(BrokerError::Invalid)
-                }
-            };
+        let candidate = match trust::decode_anchor_reply(&reply) {
+            Ok(None) => None,
+            Ok(Some(root)) if root.volume_id == self.expected_volume => {
+                Commitment::from_trusted_bytes(&root.encode())
+            }
+            _ => {
+                self.poisoned = true;
+                return Err(BrokerError::Invalid);
+            }
+        };
+        if let Some(first) = self.first.take() {
+            if candidate != Some(first) {
+                self.poisoned = true;
+                return Err(BrokerError::Invalid);
+            }
         }
-        self.poisoned = true;
-        Err(BrokerError::Invalid)
+        Ok(candidate)
     }
     fn publish(&mut self, old: Option<Commitment>, next: Commitment) -> Result<(), Self::Error> {
         let request = trust::Publish {

@@ -5,8 +5,10 @@ extern crate alloc;
 
 mod display_service;
 mod block_service;
-#[cfg(feature = "qemu-sealed-brokered-test")]
+#[cfg(all(feature = "qemu-sealed-brokered-test", not(feature = "qemu-strict-storage-test")))]
 mod broker_fixture;
+#[cfg(feature = "qemu-strict-storage-test")]
+mod strict_storage_fixture;
 mod file_service;
 mod input_service;
 mod pci_service;
@@ -981,8 +983,13 @@ fn main() -> ! {
     #[cfg(not(feature = "qemu-gpu-test"))]
     let mut gpu = display_service::start_normal();
 
-    #[cfg(feature = "qemu-sealed-brokered-test")]
+    #[cfg(all(feature = "qemu-sealed-brokered-test", not(feature = "qemu-strict-storage-test")))]
     if broker_fixture::start().is_err() {
+        write_line("rootsrv: encrypted filesrv refused TPM-backed startup; no root granted");
+    }
+
+    #[cfg(feature = "qemu-strict-storage-test")]
+    if strict_storage_fixture::start().is_err() {
         write_line("rootsrv: encrypted filesrv refused TPM-backed startup; no root granted");
     }
 

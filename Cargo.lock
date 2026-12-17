@@ -902,6 +902,7 @@ version = "0.1.0"
 dependencies = [
  "ruzt-abi",
  "ruzt-driver-sdk",
+ "ruzt-enrollment",
  "ruzt-fs-client",
  "ruzt-fs-protocol",
  "ruzt-ipc",

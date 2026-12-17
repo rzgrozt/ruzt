@@ -101,6 +101,8 @@ pub(super) struct BrokeredSession {
     pub publish: u64,
     /// One-shot unlocked master key frame, not a recovery/normal credential.
     pub custody: u64,
+    /// Strict mode pins the broker result observed before the handoff.
+    pub anchored: Option<ruzt_abi::trust::Commitment>,
 }
 
 #[cfg(feature = "brokered-volume")]
@@ -123,6 +125,10 @@ fn bind_brokered(session: BrokeredSession) -> Result<(), ErrorCode> {
             cap_count: 4,
             ..IpcMessage::default()
         };
+        if let Some(anchor) = session.anchored {
+            bind.length=ruzt_abi::trust::COMMITMENT_BYTES as u16;
+            bind.data[..ruzt_abi::trust::COMMITMENT_BYTES].copy_from_slice(&anchor.encode());
+        }
         for (cap, (cptr, rights)) in bind.caps.iter_mut().zip([
             (session.request, CapRights::WRITE),
             (session.reply, CapRights::READ),

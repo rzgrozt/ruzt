@@ -433,3 +433,22 @@ pub(super) fn reset_for_remount() -> Result<(), ErrorCode> {
     super::write_line("rootsrv: reaped old block driver and established a fresh session without replay");
     Ok(())
 }
+
+
+/// Pre-mount public enrollment data. Used only by the signed QEMU fixture.
+/// The suffix is outside the encrypted tree and has no authority on its own.
+#[cfg(feature = "qemu-strict-storage-test")]
+pub(super) fn read_fixture_enrollment() -> Result<[u8;4096],ErrorCode> {
+    let geometry=exchange(&IpcMessage{label:block::GEOMETRY,..IpcMessage::default()})?;
+    let sectors=u64::from_le_bytes(geometry.data[..8].try_into().map_err(|_|ErrorCode::BadMessage)?);
+    if geometry!=block::geometry(sectors,false,true) || sectors<16 || !sectors.is_multiple_of(8) {
+        return Err(ErrorCode::BadMessage);
+    }
+    let packet=block::Request{operation:block::READ,sector:sectors-8,sectors:8}.message();
+    if exchange(&packet)?!=block::response(block::OK) {
+        return Err(ErrorCode::BadMessage);
+    }
+    let mut frame=[0;4096];
+    ruzt_ipc::read_frame(slot(SHARED),0,&mut frame)?;
+    Ok(frame)
+}
