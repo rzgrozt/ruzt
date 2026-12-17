@@ -135,6 +135,36 @@ The exit and fault guests terminate the console while its scratch frame and an a
 
 GitHub Actions runs both commands on pushes to `main` and on pull requests.
 
+### x86-64 floating-point state
+
+Build the kernel from `kernel/ruzt-kernel` and services from `servers` to pick
+up each directory's Cargo configuration. Both use the pinned toolchain's
+built-in `x86_64-unknown-none` soft-float target. Kernel code, including IRQ
+and exception handlers, must not use the floating-point or SIMD registers;
+soft-float also remains the default for the bundled services. The custom
+target JSON files are not used by these builds.
+
+The x86-64 kernel enables x87, MMX and legacy XMM/MXCSR state on every
+scheduling CPU. Each thread has an initialized, kernel-owned save area.
+A context switch saves and restores that state with `FXSAVE64` and
+`FXRSTOR64` before releasing the scheduler lock, including when a saved
+thread can migrate to another CPU. Trap entry and return on the same
+thread rely on the kernel's soft-float rule. `CR4.OSXSAVE` remains disabled:
+AVX, AVX2, AVX-512 and other extended processor state are not supported.
+Explicit user-mode instructions still require the corresponding CPU
+features; the kernel's register handling does not qualify every optimized
+library backend.
+
+To check one ring-3 task's own x87 and XMM15 values across a timed blocking
+wait on one QEMU vCPU:
+
+```sh
+cargo test --locked -p boot-x86_64 --test boot_test -- test_x86_preserves_x87_and_xmm_across_a_user_wait --exact
+```
+
+This fixture does not test live SIMD state during forced SMP migration,
+all instruction extensions or encrypted-volume readiness.
+
 ## Graphical boot
 
 Run these commands from the repository root with QEMU's GTK display backend installed.

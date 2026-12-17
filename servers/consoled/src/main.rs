@@ -5,6 +5,8 @@
 extern crate alloc;
 
 mod dma;
+#[cfg(feature = "qemu-fp-test")]
+mod qemu_fp;
 
 use ruzt_abi::{
     console, CapRights, ErrorCode, IpcMessage, RetypeKind, FRAME_BYTES, PROCESS_ADDRESS_SPACE,
@@ -106,6 +108,11 @@ fn main() -> ! {
             label: label.unwrap_or(console::UNKNOWN_REQUEST),
             ..IpcMessage::default()
         };
+        #[cfg(feature = "qemu-fp-test")]
+        if reply.label == console::REVOKED {
+            qemu_fp::verify_round_trip();
+            uart_write(b"consoled: preserved x87 and XMM15 across a timed wait\n");
+        }
         #[cfg(feature = "qemu-preemption-test")]
         if reply.label == console::REVOKED {
             run_preemption_test(&reply);

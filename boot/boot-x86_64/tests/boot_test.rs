@@ -305,6 +305,33 @@ fn test_rootsrv_updates_the_framebuffer_from_keyboard_input() {
 }
 
 #[test]
+fn test_x86_preserves_x87_and_xmm_across_a_user_wait() {
+    let temp = tempfile::tempdir().expect("create floating-point test directory");
+    let disk = build_image(
+        temp.path(),
+        "qemu-rootsrv-test",
+        Services::FloatingPointConsole,
+    );
+    let serial_path = temp.path().join("serial.log");
+    let mut vm = start_guest_with_devices(&disk, &serial_path, &["-cpu", "max", "-smp", "1"]);
+    let serial = wait_for_serial(
+        &mut vm.child,
+        &serial_path,
+        "rootsrv thread waiting for keyboard IRQ",
+        Instant::now() + BOOT_TIMEOUT,
+    );
+    assert_markers(
+        &serial,
+        &[
+            "consoled: preserved x87 and XMM15 across a timed wait",
+            "rootsrv: notification transferred and revoked across capability spaces",
+        ],
+    );
+    monitor(&mut vm.child, "quit");
+    assert!(vm.child.wait().expect("wait for QEMU").success());
+}
+
+#[test]
 fn test_timer_preempts_cpu_bound_user_code() {
     verify_user_preemption(&["-cpu", "max"], false);
 }
@@ -431,6 +458,7 @@ enum Services {
     Console,
     PciInterruptConsole,
     CpuBoundConsole,
+    FloatingPointConsole,
     FaultingConsole,
     ExitingConsole,
     GpuConsole,
@@ -894,6 +922,7 @@ fn build_firmware_image(
             Services::CpuBoundConsole => {
                 build.args(["--features", "consoled/qemu-preemption-test"])
             }
+            Services::FloatingPointConsole => build.args(["--features", "consoled/qemu-fp-test"]),
             Services::FaultingConsole => build.args(["--features", "consoled/qemu-fault-test"]),
             Services::ExitingConsole => build.args(["--features", "consoled/qemu-exit-test"]),
             Services::GpuConsole => build.args(["-p","virtiogpud","--features","rootsrv/qemu-gpu-test,virtiogpud/qemu-restart-test"]),

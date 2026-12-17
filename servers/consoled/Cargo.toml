@@ -5,6 +5,7 @@ edition = "2021"
 
 [features]
 qemu-preemption-test = []
+qemu-fp-test = []
 qemu-fault-test = []
 qemu-exit-test = []
 qemu-pci-intx-test = []
