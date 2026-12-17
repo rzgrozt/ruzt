@@ -994,11 +994,41 @@ fn main() -> ! {
     write_line("rootsrv: press Space to test keyboard input");
     #[cfg(feature = "qemu-input-test")]
     input_service::fixture().expect("run native input fixture");
-    let sources = [ROOTSRV_KEYBOARD_IRQ, ROOTSRV_CONSOLE_REPLY];
+    #[cfg(feature = "dev-volume")]
+    let mut monitor_filesystem = true;
+    #[cfg(feature = "dev-volume")]
+    let mut recovery_available = true;
     loop {
-        let count = 1 + usize::from(console_is_open);
-        let event = ruzt_ipc::wait_any(&sources[..count]).expect("wait for keyboard or console");
+        let peripherals = [ROOTSRV_KEYBOARD_IRQ, ROOTSRV_CONSOLE_REPLY, 0];
+        let peripheral_count = 1 + usize::from(console_is_open);
+        #[cfg(not(feature = "dev-volume"))]
+        let (sources, count) = (peripherals, peripheral_count);
+        #[cfg(feature = "dev-volume")]
+        let (sources, count) = if monitor_filesystem {
+            ([file_service::status_slot(), peripherals[0], peripherals[1]], peripheral_count + 1)
+        } else {
+            (peripherals, peripheral_count)
+        };
+        let event = ruzt_ipc::wait_any(&sources[..count]).expect("wait for supervised events");
         match event.kind {
+            #[cfg(feature = "dev-volume")]
+            WAIT_PROCESS_EXITED if monitor_filesystem && event.index == 0 => {
+                // Bound automatic recovery even if replacement services repeatedly
+                // fail. Never strand independent input/console behind a retry loop.
+                let recovered = if recovery_available {
+                    recovery_available = false;
+                    file_service::remount_after_exit().is_ok()
+                } else {
+                    // Do not leave stale client endpoints or a writable driver
+                    // running simply because there is no retry budget.
+                    let _ = file_service::take_offline_after_exit();
+                    false
+                };
+                if !recovered {
+                    monitor_filesystem = false;
+                    write_line("rootsrv: native filesystem offline; no further retries this boot");
+                }
+            }
             WAIT_ENDPOINT_CLOSED => console_is_open = false,
             WAIT_MESSAGE => {}
             WAIT_IRQ => {

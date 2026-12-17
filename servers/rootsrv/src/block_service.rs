@@ -383,3 +383,39 @@ pub(super) fn delegate(endpoint: u64) -> Result<(), ErrorCode> {
         ruzt_runtime::syscall::monotonic_ns()? + 2_000_000_000,
     )
 }
+
+
+/// Never delegate the previous reply endpoint to a new filesrv: a delayed
+/// response might otherwise acknowledge the wrong request. Revoking both
+/// channels makes the old driver leave its receive/send loop. Only the reaped
+/// process status proves the kernel has completed process/DMA cleanup.
+#[cfg(feature = "dev-volume")]
+pub(super) fn retire_mount_session() -> Result<(), ErrorCode> {
+    for old in [REQUEST, REPLY] {
+        ruzt_ipc::revoke(slot(old))?;
+        ruzt_ipc::delete(slot(old))?;
+    }
+    let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(block::RPC_TIMEOUT_NS);
+    let event = ruzt_ipc::wait_any_until(&[slot(STATUS)], deadline)?;
+    if event.kind != ruzt_abi::WAIT_PROCESS_EXITED {
+        return Err(ErrorCode::BadMessage);
+    }
+    ruzt_ipc::wait_process(slot(STATUS))?;
+    ruzt_ipc::revoke(slot(DEVICE))?;
+    ruzt_ipc::revoke(slot(MEMORY))?;
+    ruzt_ipc::delete(slot(STATUS))?;
+    Ok(())
+}
+
+#[cfg(feature = "dev-volume")]
+pub(super) fn reset_for_remount() -> Result<(), ErrorCode> {
+    retire_mount_session()?;
+    spawn()?;
+    if let Err(error) = attach() {
+        // A new driver may be alive without a completed shared-frame handshake.
+        let _ = retire_mount_session();
+        return Err(error);
+    }
+    super::write_line("rootsrv: reaped old block driver and established a fresh session without replay");
+    Ok(())
+}

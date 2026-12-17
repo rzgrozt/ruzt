@@ -75,6 +75,69 @@ fn spawn() -> Result<(), ErrorCode> {
     result
 }
 
+#[cfg(feature = "dev-volume")]
+pub(super) fn status_slot() -> u64 {
+    slot(STATUS)
+}
+
+/// Called only after the main wait set observes PROCESS_EXITED. All old
+/// client object/edit grants descend from REQUEST and must fail closed.
+#[cfg(feature = "dev-volume")]
+fn retire_after_exit() -> Result<(), ErrorCode> {
+    ruzt_ipc::wait_process(slot(STATUS))?;
+    ruzt_ipc::revoke(slot(REQUEST))?;
+    ruzt_ipc::revoke(slot(MEMORY))?;
+    for old in [REQUEST, STATUS] {
+        ruzt_ipc::delete(slot(old))?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "dev-volume")]
+pub(super) fn take_offline_after_exit() -> Result<(), ErrorCode> {
+    retire_after_exit()?;
+    super::block_service::retire_mount_session()
+}
+
+#[cfg(feature = "dev-volume")]
+pub(super) fn remount_after_exit() -> Result<(), ErrorCode> {
+    retire_after_exit()?;
+    super::block_service::reset_for_remount()?;
+    if let Err(error) = spawn() {
+        let _ = super::block_service::retire_mount_session();
+        return Err(error);
+    }
+    let handshake = super::block_service::delegate(slot(REQUEST)).and_then(|()| {
+        let root = client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))?;
+        if root.response.status == Status::Ok {
+            Ok(())
+        } else {
+            Err(ErrorCode::BadMessage)
+        }
+    });
+    if let Err(error) = handshake {
+        // Revoke even if the new service received grants but never acknowledged
+        // the mount. Never recycle its budget before the kernel has reaped it.
+        let _ = ruzt_ipc::revoke(slot(REQUEST));
+        let _ = ruzt_ipc::delete(slot(REQUEST));
+        let _ = super::block_service::retire_mount_session();
+        let deadline =
+            ruzt_runtime::syscall::monotonic_ns()?.saturating_add(ruzt_abi::block::RPC_TIMEOUT_NS);
+        if matches!(ruzt_ipc::wait_any_until(&[slot(STATUS)], deadline),
+                    Ok(event) if event.kind == ruzt_abi::WAIT_PROCESS_EXITED)
+        {
+            ruzt_ipc::wait_process(slot(STATUS))?;
+            ruzt_ipc::revoke(slot(MEMORY))?;
+            ruzt_ipc::delete(slot(STATUS))?;
+        }
+        return Err(error);
+    }
+    super::write_line(
+        "rootsrv: native filesystem remounted with fresh authority; no edit replayed",
+    );
+    Ok(())
+}
+
 #[cfg(any(feature = "qemu-fs-test", feature = "qemu-volume-test"))]
 fn named(operation: Op, name: &[u8]) -> Request {
     let mut request = Request::new(operation);
