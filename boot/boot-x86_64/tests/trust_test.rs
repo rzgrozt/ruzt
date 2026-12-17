@@ -18,8 +18,13 @@ impl Drop for Guest {
     }
 }
 
-fn build(scratch: &Path, features: &str, broker: bool) -> PathBuf {
-    let build_root = std::env::var_os("RUZT_TRUST_BUILD_CACHE")
+fn build(scratch: &Path, features: &str, broker: bool, unlock: Option<&Path>) -> PathBuf {
+    // The key-custody fixture compiles disposable passphrase/recovery samples into
+    // its root probe; never leave that probe in a shared build cache.
+    let build_root = unlock
+        .is_none()
+        .then(|| std::env::var_os("RUZT_TRUST_BUILD_CACHE"))
+        .flatten()
         .map(PathBuf::from)
         .unwrap_or_else(|| scratch.join("target"));
     assert!(build_root.is_absolute(), "test cache must be absolute");
@@ -56,6 +61,28 @@ fn build(scratch: &Path, features: &str, broker: bool) -> PathBuf {
                 "entropyprobe/qemu-trust-broker,trustd/fixture-pcr9",
             ]);
         }
+        if unlock.is_some() {
+            // Isolated TCG fixtures: keep full KDF parameters, but optimize
+            // the cryptographic dependencies instead of reducing their cost.
+            cargo.args([
+                "--config",
+                "profile.dev.package.argon2.opt-level=3",
+                "--config",
+                "profile.dev.package.blake2.opt-level=3",
+                "--config",
+                "profile.dev.package.sha2.opt-level=3",
+            ]);
+        }
+        if let Some(path) = unlock.filter(|_| directory == "servers") {
+            cargo
+                .args([
+                    "-p",
+                    "unlockd",
+                    "--features",
+                    "entropyprobe/qemu-unlock-broker,unlockd/fixture-pcr9",
+                ])
+                .env("RUZT_UNLOCK_FIXTURE", path);
+        }
         if !features.is_empty() {
             cargo.args(["--features", features]);
         }
@@ -74,6 +101,9 @@ fn build(scratch: &Path, features: &str, broker: bool) -> PathBuf {
     }
     if broker {
         fs::copy(input.join("trustd"), stage.join("trustd")).expect("stage measured broker");
+    }
+    if unlock.is_some() {
+        fs::copy(input.join("unlockd"), stage.join("unlockd")).expect("stage isolated key worker");
     }
     stage
 }
@@ -102,7 +132,9 @@ fn image(scratch: &Path, stage: &Path, uefi: bool) -> PathBuf {
         "trust-bios.img"
     });
     let kernel = stage.join("ruzt-kernel");
-    let archive = if stage.join("trustd").is_file() {
+    let archive = if stage.join("unlockd").is_file() {
+        &["rootsrv", "consoled", "trustd", "unlockd"][..]
+    } else if stage.join("trustd").is_file() {
         &["rootsrv", "consoled", "trustd"][..]
     } else {
         &["rootsrv", "consoled"][..]
@@ -144,7 +176,12 @@ fn run(disk: &Path, cpu: &str, uefi: bool, tweaks: &[&str], marker: &str) -> Str
             .spawn()
             .expect("start Q35 fixture"),
     );
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now()
+        + if tweaks.contains(&"768M") {
+            Duration::from_secs(240)
+        } else {
+            WAIT
+        };
     loop {
         let serial = fs::read_to_string(&log).unwrap_or_default();
         if serial.contains(marker)
@@ -164,7 +201,7 @@ fn q35_entropy_source_and_disabled_cpuid_fail_closed() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = tempfile::tempdir().expect("create entropy fixture directory");
-    let stage = build(scratch.path(), "", false);
+    let stage = build(scratch.path(), "", false, None);
     for uefi in [false, true] {
         let disk = image(scratch.path(), &stage, uefi);
         for (cpu, mark) in [
@@ -190,7 +227,7 @@ fn q35_swtpm_firmware_and_guest_extend_actual_pcr() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = tempfile::tempdir().expect("create swtpm fixture directory");
-    let stage = build(scratch.path(), "qemu-tpm-test", false);
+    let stage = build(scratch.path(), "qemu-tpm-test", false, None);
     let marker = "TPM fixture: GetRandom and measured initrd PCR9 verified";
     for uefi in [false, true] {
         let disk = image(scratch.path(), &stage, uefi);
@@ -250,7 +287,16 @@ fn q35_measured_broker_publishes_real_nv_and_rejects_a_changed_initrd() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = tempfile::tempdir().unwrap();
-    let stage = build(scratch.path(), "qemu-tpm-test", true);
+    let unlock = scratch.path().join("unlock.tmp");
+    let seed = prepare_unlock_fixture(&unlock);
+    fs::write(scratch.path().join("platform.seed"), seed.as_ref()).unwrap();
+    drop(seed);
+    let stage = build(
+        scratch.path(),
+        "qemu-tpm-test,unlock-memory",
+        true,
+        Some(&unlock),
+    );
     let original = image(scratch.path(), &stage, false);
     let state = scratch.path().join("state");
     fs::create_dir(&state).unwrap();
@@ -301,6 +347,8 @@ fn q35_measured_broker_publishes_real_nv_and_rejects_a_changed_initrd() {
     let emulator = start_emulator(false);
     let chardev = format!("socket,id=tpm,path={}", control.display());
     let tweaks = [
+        "-m",
+        "768M",
         "-chardev",
         &chardev,
         "-tpmdev",
@@ -364,6 +412,48 @@ fn q35_measured_broker_publishes_real_nv_and_rejects_a_changed_initrd() {
         ],
     );
     tpm(
+        "tpm2_createprimary",
+        &["-C", "o", "-G", "rsa", "-c", "primary.ctx"],
+    );
+    tpm(
+        "tpm2_create",
+        &[
+            "-C",
+            "primary.ctx",
+            "-L",
+            "approved.policy",
+            "-a",
+            "fixedtpm|fixedparent",
+            "-i",
+            "platform.seed",
+            "-u",
+            "secret.pub",
+            "-r",
+            "secret.priv",
+        ],
+    );
+    fs::remove_file(scratch.path().join("platform.seed")).unwrap();
+    tpm("tpm2_flushcontext", &["-t"]);
+    tpm(
+        "tpm2_load",
+        &[
+            "-C",
+            "primary.ctx",
+            "-u",
+            "secret.pub",
+            "-r",
+            "secret.priv",
+            "-c",
+            "sealed.ctx",
+        ],
+    );
+    tpm("tpm2_flushcontext", &["-t"]);
+    tpm(
+        "tpm2_evictcontrol",
+        &["-C", "o", "-c", "sealed.ctx", "0x81000020"],
+    );
+    tpm("tpm2_flushcontext", &["-t"]);
+    tpm(
         "tpm2_nvdefine",
         &[
             "0x01500020",
@@ -409,6 +499,11 @@ fn q35_measured_broker_publishes_real_nv_and_rejects_a_changed_initrd() {
         let serial = run(&original, "max", false, &tweaks, marker);
         stop_emulator(emulator);
         assert!(
+            serial
+                .contains("unlockprobe: actual TPM seed, private Argon2id, and recovery verified"),
+            "{serial}"
+        );
+        assert!(
             serial.contains(marker),
             "broker failed {marker:?}:\n{serial}"
         );
@@ -425,7 +520,7 @@ fn q35_measured_broker_publishes_real_nv_and_rejects_a_changed_initrd() {
     boot_x86_64::create_image(
         &changed,
         &stage.join("ruzt-kernel"),
-        &["rootsrv", "consoled", "trustd"],
+        &["rootsrv", "consoled", "trustd", "unlockd"],
     )
     .unwrap();
     let emulator = start_emulator(false);
@@ -437,6 +532,10 @@ fn q35_measured_broker_publishes_real_nv_and_rejects_a_changed_initrd() {
         "trustprobe: changed boot rejected",
     );
     stop_emulator(emulator);
+    assert!(
+        serial.contains("unlockprobe: measured normal unlock rejected"),
+        "{serial}"
+    );
     // 0x99d: TPM_RC_POLICY_FAIL in the first session, NOT arbitrary I/O failure.
     assert!(
         serial.contains("trusted NV initial read: Tpm(2461)"),
@@ -446,4 +545,50 @@ fn q35_measured_broker_publishes_real_nv_and_rejects_a_changed_initrd() {
         !serial.contains("trustprobe: TPM NV committed root recovered"),
         "{serial}"
     );
+}
+
+fn prepare_unlock_fixture(path: &Path) -> zeroize::Zeroizing<[u8; 32]> {
+    use core::num::NonZeroU64;
+    use rand_core::{OsRng, TryRngCore};
+    use ruzt_seal::{
+        Header, MasterKey, Metadata, NormalKey, Position, RecoveryKey, ScratchBlock, KDF_BLOCKS,
+    };
+    use zeroize::Zeroizing;
+    let mut platform = Zeroizing::new([0; 32]);
+    let mut pass = Zeroizing::new([0; 32]);
+    OsRng.try_fill_bytes(platform.as_mut()).unwrap();
+    OsRng.try_fill_bytes(pass.as_mut()).unwrap();
+    let master = MasterKey::generate(&mut OsRng).unwrap();
+    let id = master.volume_id();
+    let recovery = RecoveryKey::generate(&mut OsRng).unwrap();
+    let mut scratch = vec![ScratchBlock::new(); KDF_BLOCKS];
+    let normal = NormalKey::derive(id, pass.as_ref(), &platform, &mut scratch).unwrap();
+    let header = Header::build(&master, &normal, &recovery).unwrap();
+    let mut image = Zeroizing::new([0u8; 4096 + 64 + 16 + 20]);
+    image[..8].copy_from_slice(b"RZUNLK01");
+    image[8..24].copy_from_slice(&id);
+    image[24] = 1;
+    image[25..29].copy_from_slice(&0x81000020u32.to_le_bytes());
+    image[29..32].copy_from_slice(&[0, 2, 0]);
+    image[32..34].copy_from_slice(&32u16.to_le_bytes());
+    image[34..234].copy_from_slice(header.as_bytes());
+    image[234..266].copy_from_slice(pass.as_ref());
+    image[4096..4160].copy_from_slice(recovery.backup_bytes());
+    let mut check = *b"proof-only plaintext";
+    let tag = master
+        .seal_metadata(
+            Metadata::Catalog,
+            Position {
+                generation: NonZeroU64::MIN,
+                index: 0,
+            },
+            &mut check,
+        )
+        .unwrap();
+    image[4160..4176].copy_from_slice(&tag);
+    image[4176..].copy_from_slice(&check);
+    // Only the disposable authorized probe packs synthetic credentials. The
+    // random platform seed is provisioned directly into swtpm, never in initrd.
+    fs::write(path, image.as_ref()).unwrap();
+    platform
 }

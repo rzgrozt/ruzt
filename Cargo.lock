@@ -405,6 +405,8 @@ dependencies = [
  "ruzt-abi",
  "ruzt-ipc",
  "ruzt-runtime",
+ "ruzt-seal",
+ "zeroize",
 ]
 
 [[package]]

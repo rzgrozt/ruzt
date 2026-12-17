@@ -6,11 +6,14 @@ publish = false
 
 [features]
 qemu-trust-broker = ["dep:ruzt-ipc"]
+qemu-unlock-broker = ["qemu-trust-broker", "dep:ruzt-seal", "dep:zeroize"]
 
 [dependencies]
 ruzt-abi = { path = "../../crates/ruzt-abi" }
 ruzt-runtime = { path = "../../crates/ruzt-runtime" }
 ruzt-ipc = { path = "../../crates/ruzt-ipc", optional = true }
+ruzt-seal = { path = "../../crates/ruzt-seal", features = ["trusted-handoff"], optional = true }
+zeroize = { version = "1.9", default-features = false, optional = true }
 
 [[bin]]
 name = "entropyprobe"

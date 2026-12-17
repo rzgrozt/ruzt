@@ -98,10 +98,20 @@ fn key_from(input: &mut [u8; INPUT_BYTES], caps: u8) -> Option<MasterKey> {
                 ruzt_tpm2::Locality::acquire(ruzt_driver_sdk::map_mmio(TPM, TPM_BASE, true).ok()?)
                     .ok()?;
             let platform = locality.unseal_platform_seed(handle, pcr).ok()?;
+            #[cfg(feature = "fixture-pcr9")]
+            ruzt_runtime::debug_print(format_args!(
+                "unlockd: TPM policy seed available
+"
+            ));
             drop(locality);
             ruzt_driver_sdk::unmap_mmio(TPM).ok()?;
             ruzt_ipc::delete(TPM).ok()?;
             let mut private = PrivateScratch::new().ok()?;
+            #[cfg(feature = "fixture-pcr9")]
+            ruzt_runtime::debug_print(format_args!(
+                "unlockd: private Argon2 scratch ready
+"
+            ));
             let normal = NormalKey::derive(
                 expected,
                 &input[PAYLOAD..PAYLOAD + len],
@@ -109,6 +119,11 @@ fn key_from(input: &mut [u8; INPUT_BYTES], caps: u8) -> Option<MasterKey> {
                 private.blocks(),
             )
             .ok()?;
+            #[cfg(feature = "fixture-pcr9")]
+            ruzt_runtime::debug_print(format_args!(
+                "unlockd: Argon2 derivation complete
+"
+            ));
             drop(private);
             header.unlock_normal(&normal).ok()
         }
