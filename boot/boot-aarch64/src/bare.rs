@@ -1,0 +1,256 @@
+//! Minimal EL1 state and identity mappings for the QEMU virt bootstrap only.
+use core::{
+    arch::{asm, global_asm},
+    fmt::{self, Write},
+};
+use ruzt_hal::io::Console;
+use ruzt_hal_aarch64::console::Pl011Uart;
+
+global_asm!(include_str!("entry.S"));
+
+const RAM: usize = 0x4000_0000;
+const UART: usize = 0x0900_0000;
+const PAGE: usize = 4096;
+const TABLE: u64 = 0b11;
+const AF: u64 = 1 << 10;
+const INNER_SHAREABLE: u64 = 0b11 << 8;
+const NORMAL_MEMORY: u64 = 1 << 2;
+const READ_ONLY: u64 = 1 << 7;
+const PXN: u64 = 1 << 53;
+const UXN: u64 = 1 << 54;
+
+#[repr(C, align(4096))]
+struct Table([u64; PAGE / size_of::<u64>()]);
+static mut L1: Table = Table([0; 512]);
+static mut L2_DEVICE: Table = Table([0; 512]);
+static mut L2_RAM: Table = Table([0; 512]);
+static mut L3_UART: Table = Table([0; 512]);
+static mut L3_GIC: Table = Table([0; 512]);
+static mut L3_IMAGE: Table = Table([0; 512]);
+
+unsafe extern "C" {
+    static __text_start: u8;
+    static __ro_start: u8;
+    static __rw_start: u8;
+    static __image_end: u8;
+}
+
+struct Serial;
+impl Write for Serial {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        Pl011Uart.write_bytes(value.as_bytes());
+        Ok(())
+    }
+}
+
+fn init_uart() {
+    // SAFETY: This entry only runs on QEMU virt before asynchronous interrupts
+    // or any other CPU. Every accessed register belongs to its PL011 page.
+    unsafe {
+        for (offset, value) in [
+            (0x30, 0), // disable while changing the divisors/framing
+            (0x44, 0x7ff),
+            (0x24, 13), // 115200 baud from a 24 MHz UART input clock
+            (0x28, 1),
+            (0x2c, 0x70), // 8N1, FIFO enabled
+            (0x38, 0),    // IRQs remain masked
+            (0x30, 0x301),
+        ] {
+            core::ptr::write_volatile((UART + offset) as *mut u32, value);
+        }
+    }
+}
+
+unsafe fn entry(table: *mut Table, index: usize, descriptor: u64) {
+    debug_assert!(index < 512);
+    // SAFETY: Caller owns a known aligned, previously zeroed table. Index
+    // arithmetic stays within its 512 descriptor slots.
+    unsafe { table.cast::<u64>().add(index).write(descriptor) };
+}
+
+fn enable_identity_map(platform: &crate::fdt::Platform) {
+    let text = (&raw const __text_start).addr();
+    let ro = (&raw const __ro_start).addr();
+    let rw = (&raw const __rw_start).addr();
+    let end = (&raw const __image_end).addr();
+    assert!(RAM <= text && text < ro && ro <= rw && rw < end && end <= RAM + 0x20_0000);
+    let (l1, l2_device, l2_ram, l3_uart, l3_image) = (
+        &raw mut L1,
+        &raw mut L2_DEVICE,
+        &raw mut L2_RAM,
+        &raw mut L3_UART,
+        &raw mut L3_IMAGE,
+    );
+    let gic_frames = crate::boot_irq::frames(platform);
+    let gic_block = gic_frames[0] >> 21;
+    // This bootstrap supports the QEMU virt distributor and redistributor
+    // pages within one 2 MiB device block; map only their register pages.
+    assert!(gic_block < RAM >> 21 && gic_block != UART >> 21);
+    assert!(gic_frames
+        .iter()
+        .all(|&a| a.is_multiple_of(PAGE) && a >> 21 == gic_block));
+    let l3_gic = &raw mut L3_GIC;
+    // SAFETY: Entry assembly cleared the bootstrap tables as part of BSS.
+    // On this one CPU with interrupts masked, Rust has sole table ownership.
+    // Linker-defined ranges bound every mapped image page to one L3 table.
+    unsafe {
+        entry(l1, 0, l2_device.addr() as u64 | TABLE);
+        entry(l1, 1, l2_ram.addr() as u64 | TABLE);
+        entry(l2_device, UART >> 21, l3_uart.addr() as u64 | TABLE);
+        entry(l3_uart, 0, UART as u64 | TABLE | AF | PXN | UXN);
+        entry(l2_device, gic_block, l3_gic.addr() as u64 | TABLE);
+        for address in gic_frames {
+            entry(
+                l3_gic,
+                (address >> 12) & 511,
+                address as u64 | TABLE | AF | PXN | UXN,
+            );
+        }
+        entry(l2_ram, 0, l3_image.addr() as u64 | TABLE);
+        for page in (text..end).step_by(PAGE) {
+            let protection = if page < ro {
+                READ_ONLY
+            } else if page < rw {
+                READ_ONLY | PXN
+            } else {
+                PXN
+            };
+            entry(
+                l3_image,
+                (page - RAM) / PAGE,
+                page as u64 | TABLE | AF | INNER_SHAREABLE | NORMAL_MEMORY | UXN | protection,
+            );
+        }
+
+        // MAIR[0]=Device-nGnRnE; MAIR[1]=normal write-back, RW allocate.
+        // 4 GiB VA, 4 KiB granules, inner-shareable WB walks, TTBR1 disabled.
+        const TCR: u64 = 32 | (1 << 8) | (1 << 10) | (3 << 12) | (32 << 16) | (1 << 23) | (2 << 30);
+        // Armv8-A EL1 RES1, WXN, data cache, instruction cache, translation.
+        const SCTLR: u64 = 0x30d0_0800 | (1 << 19) | (1 << 12) | (1 << 2) | 1;
+        asm!(
+            "dsb sy",
+            "msr mair_el1, {mair}",
+            "msr tcr_el1, {tcr}",
+            "msr ttbr0_el1, {table}",
+            "msr ttbr1_el1, xzr",
+            "isb",
+            "tlbi vmalle1",
+            "dsb sy",
+            "isb",
+            "msr sctlr_el1, {sctlr}",
+            "isb",
+            mair = in(reg) 0xff00u64,
+            tcr = in(reg) TCR,
+            table = in(reg) l1,
+            sctlr = in(reg) SCTLR,
+            options(nostack),
+        );
+    }
+}
+
+fn mapped<const WRITE: bool, const EL0: bool>(address: usize) -> bool {
+    let par: u64;
+    // SAFETY: EL1 permits non-accessing stage-1 translation queries. No
+    // guessed virtual address is dereferenced; a fault is only reported in PAR.
+    unsafe {
+        if EL0 {
+            asm!("at s1e0r, {addr}", "isb", "mrs {par}, par_el1",
+                 addr = in(reg) address, par = out(reg) par, options(nostack));
+        } else if WRITE {
+            asm!("at s1e1w, {addr}", "isb", "mrs {par}, par_el1",
+                 addr = in(reg) address, par = out(reg) par, options(nostack));
+        } else {
+            asm!("at s1e1r, {addr}", "isb", "mrs {par}, par_el1",
+                 addr = in(reg) address, par = out(reg) par, options(nostack));
+        }
+    }
+    par & 1 == 0
+}
+
+fn check_early_map() {
+    let text = (&raw const __text_start).addr();
+    let ro = (&raw const __ro_start).addr();
+    let rw = (&raw const __rw_start).addr();
+    assert!(mapped::<false, false>(text) && !mapped::<true, false>(text));
+    assert!(mapped::<false, false>(ro) && !mapped::<true, false>(ro));
+    assert!(mapped::<true, false>(rw) && mapped::<true, false>(UART));
+    assert!(!mapped::<false, true>(text) && !mapped::<false, true>(rw));
+    assert!(!mapped::<false, false>(RAM) && !mapped::<false, false>(UART + PAGE));
+}
+
+fn discover_platform() -> crate::fdt::Platform {
+    let image_start = (&raw const __text_start).addr();
+    let image_end = (&raw const __image_end).addr();
+    assert_eq!(image_start, RAM + 0x10_0000);
+    // SAFETY: QEMU's direct virt ELF boot places the FDT in reset RAM.
+    // The linker reserves all RAM before this EL1 artifact, and the fixture
+    // requires at least 128 MiB. The parser bounds every read by this window.
+    let fdt = unsafe { core::slice::from_raw_parts(RAM as *const u8, image_start - RAM) };
+    let platform = crate::fdt::discover(fdt).expect("invalid or unsupported QEMU virt FDT");
+    assert_eq!(platform.ram.start, RAM as u64);
+    assert!(platform.ram.end >= image_end as u64);
+    assert_eq!(platform.uart.start, UART as u64);
+    assert!(platform.uart.end >= (UART + PAGE) as u64);
+    platform
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_entry() -> ! {
+    init_uart();
+    let _ = writeln!(Serial, "ruzt-aarch64: entered EL1 on QEMU virt");
+    let platform = discover_platform();
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: FDT RAM {:#x}..{:#x}, GICv3 redistributor at {:#x}, virtual timer INTID {}",
+        platform.ram.start, platform.ram.end, platform.gicr.start, platform.virtual_timer_intid,
+    );
+    enable_identity_map(&platform);
+    let sctlr: u64;
+    // SAFETY: This is an EL1 status read after installing TTBR0_EL1.
+    unsafe { asm!("mrs {sctlr}, sctlr_el1", sctlr = out(reg) sctlr, options(nomem, nostack)) };
+    assert_eq!(sctlr & ((1 << 19) | 1), (1 << 19) | 1);
+    check_early_map();
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: EL1 MMU active with Device PL011 and W^X image pages"
+    );
+    // SAFETY: VBAR_EL1 points to the identity-mapped table. Slot 4 consumes
+    // this immediate specifically and resumes at the following instruction.
+    unsafe { asm!("brk #0x525a", options(nostack)) };
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: synchronous exception returned to EL1"
+    );
+    crate::boot_irq::verify_timer(&platform);
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: GICv3 delivered and rearmed the virtual timer twice"
+    );
+    let _ = writeln!(Serial, "ruzt-aarch64: bootstrap complete");
+    // SAFETY: QEMU virt (nonsecure, virtualization=off) offers the PSCI
+    // HVC conduit to its EL1 guest. SYSTEM_OFF takes no pointer arguments.
+    unsafe { asm!("hvc #0", inout("x0") 0x8400_0008u64 => _, options(nostack)) };
+    halt()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn unexpected_exception(syndrome: u64, pc: u64, address: u64) -> ! {
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: unexpected exception ESR={syndrome:#x} ELR={pc:#x} FAR={address:#x}"
+    );
+    halt()
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    let _ = writeln!(Serial, "ruzt-aarch64: {info}");
+    halt()
+}
+
+fn halt() -> ! {
+    loop {
+        // SAFETY: WFE waits without re-enabling interrupts.
+        unsafe { asm!("wfe", options(nomem, nostack)) };
+    }
+}

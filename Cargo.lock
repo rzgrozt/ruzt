@@ -134,6 +134,10 @@ dependencies = [
 [[package]]
 name = "boot-aarch64"
 version = "0.1.0"
+dependencies = [
+ "ruzt-hal",
+ "ruzt-hal-aarch64",
+]
 
 [[package]]
 name = "boot-x86_64"
