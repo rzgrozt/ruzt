@@ -1157,5 +1157,28 @@ fn test_native_volume_mount_without_test_rpc_leaves_image_unchanged() {
             ],
         );
     }
-    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    // Damage both checkpoint signatures in this disposable image. The
+    // ordinary boot must not format over data or silently replace it with RAM.
+    let mut damaged = before;
+    damaged[0] ^= 1;
+    damaged[4096] ^= 1;
+    std::fs::write(&path, &damaged).unwrap();
+    let bad_serial = temp.path().join("invalid-volume.log");
+    {
+        let mut guest = start_guest_with_devices(&boot, &bad_serial, &devices);
+        let serial = wait_for_serial(
+            &mut guest.child,
+            &bad_serial,
+            "user process filesrv terminated: exit status 26",
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        assert_markers(&serial, &[
+            "filesrv: invalid native volume refused without modifying media",
+            "user process filesrv terminated: exit status 26",
+        ]);
+        assert!(!serial.contains("filesrv: volatile native filesystem ready"));
+    }
+    assert_eq!(std::fs::read(path).unwrap(), damaged);
 }

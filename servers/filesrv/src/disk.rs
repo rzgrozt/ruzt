@@ -112,8 +112,22 @@ impl Mounted {
         let sectors = u64::from_le_bytes(geometry.data[..8].try_into().unwrap());
         assert_eq!(geometry, block::geometry(sectors, false, true));
         assert_eq!(sectors % 8, 0);
-        let volume =
-            Volume::mount(Disk(sectors / 8)).expect("mount preformatted development volume");
+        let volume = match Volume::mount(Disk(sectors / 8)) {
+            Ok(volume) => volume,
+            Err(ruzt_volume::Error::Corrupt | ruzt_volume::Error::TooSmall) => {
+                // A failed mount is never authorization to initialize or repair.
+                ruzt_runtime::debug_print(format_args!(
+                    "filesrv: invalid native volume refused without modifying media\n"
+                ));
+                ruzt_runtime::syscall::exit(26);
+            }
+            Err(error) => {
+                ruzt_runtime::debug_print(format_args!(
+                    "filesrv: native volume mount failed: {error:?}\n"
+                ));
+                ruzt_runtime::syscall::exit(26);
+            }
+        };
         ruzt_runtime::debug_print(format_args!(
             "filesrv: mounted unencrypted RuztFS v0 development volume\n"
         ));

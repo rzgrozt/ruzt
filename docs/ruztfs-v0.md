@@ -61,7 +61,9 @@ cargo test --locked -p boot-x86_64 --test boot_test test_ruztfs_reopens_committe
 ```
 
 The first QEMU fixture checks that a mounted, unmodified image remains identical
-byte for byte without either volume fault-injection feature. The other commits
+byte for byte without either volume fault-injection feature. It then damages
+both checkpoint signatures and verifies the next ordinary mount refuses the
+image without changing a byte or switching to RAM. The other commits
 a 4100-byte document, stops the filesystem service between the replacement's
 data flush and checkpoint publication, confirms the caller receives no success,
 and kills that disposable QEMU process rather than shutting the guest down.
