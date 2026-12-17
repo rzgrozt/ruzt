@@ -154,6 +154,7 @@ dependencies = [
  "libc",
  "rand_core 0.9.5",
  "ruzt-abi",
+ "ruzt-enrollment",
  "ruzt-image",
  "ruzt-seal",
  "ruzt-volume",

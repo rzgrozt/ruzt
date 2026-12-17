@@ -20,3 +20,4 @@ sha2 = { version = "0.10.9", default-features = false }
 zeroize = { version = "1.9", default-features = false }
 ruzt-image = { path = "../../tools/ruzt-image" }
 ruzt-volume = { path = "../../crates/ruzt-volume", features = ["fixture-anchor"] }
+ruzt-enrollment = { path = "../../crates/ruzt-enrollment" }

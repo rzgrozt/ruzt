@@ -596,6 +596,7 @@ enum Services {
     TpmUnsealVolumeConsole,
     TpmRemountVolumeConsole,
     TpmSignedVolumeConsole,
+    TpmStrictSignedVolumeConsole,
     MountedVolume,
 }
 
@@ -1315,10 +1316,10 @@ fn with_guest_artifacts_profile<T>(
         if matches!(services, Services::FilesystemConsole) {
             programs.push("fsprobe");
         }
-        if matches!(services, Services::TpmSealedVolumeConsole | Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole | Services::TpmSignedVolumeConsole) {
+        if matches!(services, Services::TpmSealedVolumeConsole | Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole | Services::TpmSignedVolumeConsole | Services::TpmStrictSignedVolumeConsole) {
             programs.push("trustd");
         }
-        if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole | Services::TpmSignedVolumeConsole) {
+        if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole | Services::TpmSignedVolumeConsole | Services::TpmStrictSignedVolumeConsole) {
             programs.push("unlockd");
         }
         let mut build = Command::new(env!("CARGO"));
@@ -1370,6 +1371,11 @@ fn with_guest_artifacts_profile<T>(
             Services::TpmRemountVolumeConsole => build
                 .env("RUZT_QEMU_TPM_UNLOCK_HEADER", std::fs::read_to_string(temp.join("fixture-header.hex")).expect("public envelope, no key bytes"))
                 .args(["-p","trustd","-p","unlockd","--features", "rootsrv/qemu-sealed-broker-remount-test,filesrv/qemu-sealed-broker-remount-test,trustd/fixture-pcr9,unlockd/fixture-pcr9"]),
+            Services::TpmStrictSignedVolumeConsole => build
+                .env("RUZT_QEMU_TPM_UNLOCK_HEADER", std::fs::read_to_string(temp.join("fixture-header.hex")).expect("public wrapped keyring"))
+                .env("RUZT_QEMU_ENROLLMENT_PUBLIC", std::fs::read_to_string(temp.join("strict-public-key.hex")).expect("independent public enrollment key"))
+                .env("RUZT_QEMU_ENROLLMENT_REALM", std::fs::read_to_string(temp.join("strict-realm.hex")).expect("independent realm pin"))
+                .args(["--features", "rootsrv/qemu-strict-storage-test,filesrv/qemu-sealed-brokered-test"]),
             Services::TpmSignedVolumeConsole => build
                 .env("RUZT_QEMU_TPM_UNLOCK_HEADER", std::fs::read_to_string(temp.join("fixture-header.hex")).expect("public envelope, no key bytes"))
                 .args(["--features", "rootsrv/qemu-sealed-uefi-policy-test,filesrv/qemu-sealed-brokered-test,trustd/fixture-provision,unlockd/fixture-provision"]),

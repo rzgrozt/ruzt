@@ -143,12 +143,21 @@ pub fn verify_tpm_remount(image: &Path, material: &[u8; 112], selected: &[u8]) {
 }
 
 pub fn verify_tpm_selected(image: &Path, material: &[u8; 112], selected: &[u8]) {
+    verify_tpm_selected_with_public_block(image, material, selected, &[0; BLOCK_BYTES]);
+}
+
+pub fn verify_tpm_selected_with_public_block(
+    image: &Path,
+    material: &[u8; 112],
+    selected: &[u8],
+    public_block: &[u8; BLOCK_BYTES],
+) {
     let root = ruzt_volume::sealed::Commitment::from_trusted_bytes(selected).unwrap();
     verify_with(image, material, HostWitness(root), false);
     let mut raw = Image(File::open(image).unwrap());
     let mut former_anchor = [0; BLOCK_BYTES];
     raw.read(PHYSICAL_BLOCKS - 1, &mut former_anchor).unwrap();
-    assert_eq!(former_anchor, [0; BLOCK_BYTES]);
+    assert_eq!(&former_anchor, public_block);
 }
 
 pub fn verify(image: &Path, material: &[u8; 112]) {

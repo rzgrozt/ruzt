@@ -6,6 +6,8 @@ mod remount;
 use super::*;
 use std::{fs, thread};
 
+#[path = "detached_enrollment.rs"]
+mod detached_enrollment;
 #[path = "pcr_replay.rs"]
 mod pcr_replay;
 
@@ -336,27 +338,65 @@ fn measurements(serial: &str, signed: bool) -> Measurements {
 #[test]
 #[ignore = "requires swtpm and tpm2-tools (private simulator only)"]
 fn test_real_tpm_anchor_rejects_a_complete_stale_encrypted_disk() {
-    run(false, false);
+    run(false, SignedMode::None);
 }
 
 #[test]
 #[ignore = "requires swtpm and tpm2-tools (private simulator only)"]
 fn test_real_tpm_unseal_opens_native_files_and_refuses_disk_rollback() {
-    run(true, false);
+    run(true, SignedMode::None);
 }
 
 #[test]
 #[ignore = "requires private swtpm, tpm2-tools, and the disposable Secure Boot OVMF fixture tools"]
 fn test_authenticated_uefi_pcr_policy_unseal_mount_and_rollback() {
-    run(true, true);
+    run(true, SignedMode::Fixture);
 }
 
-fn run(unseal: bool, signed: bool) {
+#[test]
+#[ignore = "requires private swtpm, tpm2-tools, OpenSSL and the signed OVMF tools"]
+fn test_strict_signed_enrollment_controls_native_storage_mount() {
+    run(true, SignedMode::Strict);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignedMode {
+    None,
+    Fixture,
+    Strict,
+}
+
+fn run(unseal: bool, mode: SignedMode) {
+    let signed = mode != SignedMode::None;
+    let strict = mode == SignedMode::Strict;
+    let admitted_root = if strict {
+        "rootsrv: verified enrollment and active TPM commitment authorized sealed filesrv"
+    } else {
+        "rootsrv: TPM-backed anchor authorized a fresh filesrv root"
+    };
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(temp.path());
     let image = temp.path().join("disposable-tpm-sealed.img");
     let unlock = sealed::provision(&image);
     let initial = sealed::take_fixture_anchor(&image);
+    let issuer = strict.then(|| {
+        // The descriptor cannot exist yet: its TPM policy digest depends on
+        // the upcoming verified boot. Pin only independently selected public
+        // values in the build before the archive/EFI capsule is signed.
+        let issuer =
+            detached_enrollment::Issuer::new(temp.path(), unlock[..16].try_into().unwrap());
+        fs::write(
+            temp.path().join("strict-public-key.hex"),
+            sealed::hex(&issuer.key_bytes),
+        )
+        .unwrap();
+        fs::write(
+            temp.path().join("strict-realm.hex"),
+            sealed::hex(&issuer.scope.realm_id),
+        )
+        .unwrap();
+        issuer
+    });
     let mut secure = None;
     let boot = if signed {
         fs::write(
@@ -367,7 +407,11 @@ fn run(unseal: bool, signed: bool) {
         secure = Some(with_guest_artifacts(
             temp.path(),
             "qemu-rootsrv-test,qemu-tpm-read-boot-pcrs,unlock-memory",
-            Services::TpmSignedVolumeConsole,
+            if strict {
+                Services::TpmStrictSignedVolumeConsole
+            } else {
+                Services::TpmSignedVolumeConsole
+            },
             |target, kernel, programs| {
                 secure_ovmf::SecureOvmf::build(temp.path(), target, kernel, programs)
             },
@@ -397,7 +441,7 @@ fn run(unseal: bool, signed: bool) {
             Services::TpmSealedVolumeConsole,
         ))
     };
-    let before = fs::read(&image).unwrap();
+    let mut before = fs::read(&image).unwrap();
     let drive = format!(
         "if=none,id=native,format=raw,cache=writeback,file={}",
         image.display()
@@ -468,6 +512,83 @@ fn run(unseal: bool, signed: bool) {
         preflight_events,
     };
     fixture.enroll(&policy, &initial, unseal.then_some(&unlock[80..112]));
+    let public_block = if let Some(issuer) = issuer {
+        let header = sealed::fixture_header(&image);
+        let enrollment = ruzt_abi::trust::Enrollment {
+            volume_id: issuer.scope.volume_id,
+            anchor_index: 0x0150_0020,
+            seed_handle: 0x8100_0020,
+            header_hash: detached_enrollment::header_digest(&header),
+            anchor_policy: fs::read(temp.path().join("tree.policy"))
+                .unwrap()
+                .try_into()
+                .expect("exact TPM public authPolicy digest"),
+            recovery_permitted: false,
+        };
+        let record = issuer.issue(enrollment);
+        let verify_refused =
+            |name: &str| {
+                let before = fs::read(&image).unwrap();
+                {
+                    let _tpm = fixture.start(false);
+                    let log = temp.path().join(name);
+                    let mut guest = launch(&log);
+                    let serial = wait_for_serial(
+                        &mut guest.child,
+                        &log,
+                        "rootsrv: press Space to test keyboard input",
+                        Instant::now() + BOOT_TIMEOUT,
+                    );
+                    assert_markers(&serial, &[
+                    "rootsrv: detached enrollment refused before credential or native root",
+                    "rootsrv: encrypted filesrv refused TPM-backed startup; no root granted",
+                ]);
+                    let observed = measurements(&serial, true);
+                    assert_eq!(observed.initrd, policy.observed.initrd);
+                    assert_eq!(observed.values, policy.observed.values);
+                    for forbidden in [
+                        "unlockd process created",
+                        "trustd process created",
+                        "filesrv: sealed native volume verified",
+                        "filesrv: volatile native filesystem ready",
+                    ] {
+                        assert!(!serial.contains(forbidden), "{name}: {forbidden}\n{serial}");
+                    }
+                }
+                assert_eq!(
+                    fs::read(&image).unwrap(),
+                    before,
+                    "refusal must not modify media"
+                );
+                assert_eq!(
+                    fixture.commitment(&policy),
+                    initial,
+                    "refusal must not mutate TPM root"
+                );
+            };
+        assert_eq!(
+            detached_enrollment::get(&image, sealed::PHYSICAL_BLOCKS),
+            [0; detached_enrollment::BLOCK_BYTES]
+        );
+        verify_refused("strict-missing-enrollment.log");
+        let mut bad = record;
+        bad[ruzt_enrollment::RECORD_BYTES - 1] ^= 1;
+        detached_enrollment::put(
+            &image,
+            sealed::PHYSICAL_BLOCKS,
+            &detached_enrollment::wrap(bad),
+        );
+        verify_refused("strict-corrupt-enrollment.log");
+        let valid = detached_enrollment::wrap(record);
+        detached_enrollment::put(&image, sealed::PHYSICAL_BLOCKS, &valid);
+        // Retain the valid authority record for the stale-volume trial so
+        // refusal must come from the TPM commitment, not a missing descriptor.
+        before = fs::read(&image).unwrap();
+        valid
+    } else {
+        [0; detached_enrollment::BLOCK_BYTES]
+    };
+
     {
         let _tpm = fixture.start(false);
         let log = temp.path().join("tpm-cut.log");
@@ -495,7 +616,7 @@ fn run(unseal: bool, signed: bool) {
         }
         assert_markers(&serial,&[
             "filesrv: sealed native volume verified through an authorized broker",
-            "rootsrv: TPM-backed anchor authorized a fresh filesrv root",
+            admitted_root,
             "rootsrv: two encrypted documents durably acknowledged through native filesystem RPC",
             "filesrv: sealed checkpoint flushed; fixture interrupted before external publication",
             marker,
@@ -511,7 +632,11 @@ fn run(unseal: bool, signed: bool) {
         7,
         "unacknowledged checkpoint must not advance TPM root"
     );
-    sealed::verify_tpm_selected(&image, &unlock, &latest);
+    if strict {
+        sealed::verify_tpm_selected_with_public_block(&image, &unlock, &latest, &public_block);
+    } else {
+        sealed::verify_tpm_selected(&image, &unlock, &latest);
+    }
     {
         let _tpm = fixture.start(false);
         let log = temp.path().join("tpm-reboot.log");
@@ -542,7 +667,7 @@ fn run(unseal: bool, signed: bool) {
             ],
         );
         assert_eq!(measurements(&serial, signed).values, policy.observed.values);
-        assert!(!serial.contains("TPM-backed anchor authorized a fresh filesrv root"));
+        assert!(!serial.contains(admitted_root));
     }
     assert_eq!(fs::read(image).unwrap(), before);
     assert_eq!(fixture.commitment(&policy), latest);
