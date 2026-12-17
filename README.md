@@ -166,9 +166,12 @@ cargo test --locked -p boot-x86_64 --test boot_test -- test_x86_preserves_x87_an
 The four-vCPU BIOS, UEFI and optional KVM/CET SMP fixtures also check
 that scheduler workers preserve their own x87 stack value and control
 word, XMM0, XMM15 and MXCSR. The marker requires at least one tested worker
-to resume on a different CPU. That check uses the same context switch as
-ring 3, but does not itself establish ring-3 migration or encrypted-volume
-readiness. AVX and other extended state remain unsupported.
+to resume on a different CPU. A separate four-vCPU ring-3 fixture routes an
+ordinary timed wait's wake-up to another CPU using a test-only scheduling
+hook. The console verifies its own x87/XMM15 values and different APIC IDs
+before and after the system call; the supervisor continues IPC and input.
+This checks forced placement, not natural scheduler placement or encrypted
+volume readiness. AVX and other extended state remain unsupported.
 
 The four-vCPU extended-state policy fixture checks that a CPU advertising
 AVX and XSAVE exposes OSXSAVE as disabled to userspace. An ordinary AVX

@@ -339,6 +339,49 @@ fn test_x86_preserves_x87_and_xmm_across_a_user_wait() {
 }
 
 #[test]
+fn test_x86_preserves_x87_and_xmm_across_a_migrated_user_wait() {
+    let temp = tempfile::tempdir().expect("create migrating FP fixture directory");
+    let disk = build_image(
+        temp.path(),
+        "qemu-rootsrv-test,qemu-user-fp-migration-test",
+        Services::MigratingFloatingPointConsole,
+    );
+    let serial_path = temp.path().join("serial.log");
+    let mut vm = start_guest_with_devices(&disk, &serial_path, &["-cpu", "max", "-smp", "4"]);
+    wait_for_serial(
+        &mut vm.child,
+        &serial_path,
+        "rootsrv thread waiting for keyboard IRQ",
+        Instant::now() + BOOT_TIMEOUT,
+    );
+    monitor(&mut vm.child, "sendkey spc");
+    let serial = wait_for_serial(
+        &mut vm.child,
+        &serial_path,
+        "rootsrv: Space key received",
+        Instant::now() + ACTION_TIMEOUT,
+    );
+    assert_markers(
+        &serial,
+        &[
+            "SMP initialized 3 secondary CPUs",
+            "SMP ring-3 timed wait migrated from CPU",
+            "consoled: preserved x87 and XMM15 across different APIC IDs",
+            "rootsrv: notification transferred and revoked across capability spaces",
+            "rootsrv: Space key received",
+        ],
+    );
+    for line in serial.lines().filter(|line| {
+        line.starts_with("SMP ring-3 timed wait migrated")
+            || line.starts_with("consoled: preserved x87 and XMM15 across different APIC IDs")
+    }) {
+        eprintln!("{line}");
+    }
+    monitor(&mut vm.child, "quit");
+    assert!(vm.child.wait().expect("wait for QEMU").success());
+}
+
+#[test]
 fn test_timer_preempts_cpu_bound_user_code() {
     verify_user_preemption(&["-cpu", "max"], false);
 }
@@ -468,6 +511,7 @@ enum Services {
     PciInterruptConsole,
     CpuBoundConsole,
     FloatingPointConsole,
+    MigratingFloatingPointConsole,
     FaultingConsole,
     ExtendedStateConsole,
     ExitingConsole,
@@ -1185,6 +1229,9 @@ fn build_firmware_image(
                 build.args(["--features", "consoled/qemu-preemption-test"])
             }
             Services::FloatingPointConsole => build.args(["--features", "consoled/qemu-fp-test"]),
+            Services::MigratingFloatingPointConsole => {
+                build.args(["--features", "consoled/qemu-fp-migration-test"])
+            }
             Services::FaultingConsole => build.args(["--features", "consoled/qemu-fault-test"]),
             Services::ExtendedStateConsole => {
                 build.args(["--features", "consoled/qemu-xstate-policy-test"])

@@ -19,6 +19,8 @@ mod cpu;
 use cpu::{Cpu, BOOT_CPU, CPU_SLOTS};
 #[cfg(all(feature = "qemu-smp-test", not(test)))]
 pub(crate) mod qemu;
+#[cfg(all(feature = "qemu-user-fp-migration-test", not(test)))]
+mod qemu_user_fp;
 
 /// Opaque handle for a scheduler thread.
 pub type ThreadId = usize;
@@ -366,6 +368,12 @@ fn block(
         sched.set_wait_deadline(current_id, deadline);
     }
     sched.mark_blocked(current_id, reason);
+    #[cfg(all(feature = "qemu-user-fp-migration-test", not(test)))]
+    let fp_migration = (reason == ThreadState::BlockedAny
+        && deadline.is_some()
+        && sources.is_some_and(|s| s.iter().all(Option::is_none)))
+    .then(|| qemu_user_fp::arm(sched, current_id, cpu))
+    .flatten();
     if let ThreadState::BlockedSend(endpoint) = reason {
         // A selector can consume the sender only after it joins the queue.
         sched.wake_wait_any(Target::Endpoint(endpoint));
@@ -375,6 +383,10 @@ fn block(
     // lock stays held until the context is saved, even if it wakes immediately.
     let next_id = sched.pick_next(cpu);
     transaction.park(|| switch_to(guard, cpu, next_id));
+    #[cfg(all(feature = "qemu-user-fp-migration-test", not(test)))]
+    if let Some(target) = fp_migration {
+        qemu_user_fp::verify_resume(current_id, cpu, target);
+    }
 }
 
 /// Unblock a thread and return it to the run queue.

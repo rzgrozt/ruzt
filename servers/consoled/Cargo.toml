@@ -6,6 +6,7 @@ edition = "2021"
 [features]
 qemu-preemption-test = []
 qemu-fp-test = []
+qemu-fp-migration-test = ["qemu-fp-test"]
 qemu-fault-test = []
 qemu-xstate-policy-test = ["qemu-fault-test"]
 qemu-exit-test = []

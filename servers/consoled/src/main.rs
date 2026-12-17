@@ -114,6 +114,8 @@ fn main() -> ! {
         if reply.label == console::REVOKED {
             qemu_fp::verify_round_trip();
             uart_write(b"consoled: preserved x87 and XMM15 across a timed wait\n");
+            #[cfg(feature = "qemu-fp-migration-test")]
+            uart_write(b"consoled: preserved x87 and XMM15 across different APIC IDs\n");
         }
         #[cfg(feature = "qemu-preemption-test")]
         if reply.label == console::REVOKED {

@@ -8,9 +8,15 @@ use ruzt_runtime::syscall::monotonic_ns;
 struct Observed {
     xmm: [u64; 2],
     x87_bits: u64,
+    apic_before: u32,
+    apic_after: u32,
 }
 
-const _: () = assert!(core::mem::offset_of!(Observed, x87_bits) == 16);
+const _: () = {
+    assert!(core::mem::offset_of!(Observed, x87_bits) == 16);
+    assert!(core::mem::offset_of!(Observed, apic_before) == 24);
+    assert!(core::mem::offset_of!(Observed, apic_after) == 28);
+};
 
 pub(super) fn verify_round_trip() {
     let expected = [0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210];
@@ -27,6 +33,11 @@ pub(super) fn verify_round_trip() {
     assert!(monotonic_ns().expect("read time after wait") >= deadline);
     assert_eq!(observed.xmm, expected);
     assert_eq!(observed.x87_bits, 1.0_f64.to_bits());
+    #[cfg(feature = "qemu-fp-migration-test")]
+    assert_ne!(
+        observed.apic_before, observed.apic_after,
+        "timed wait did not return on a different guest CPU"
+    );
 }
 
 #[unsafe(naked)]
@@ -36,15 +47,22 @@ unsafe extern "C" fn wait_with_state(
     _deadline: u64,
 ) -> u64 {
     // System V input: RDI, RSI, RDX. The wait has no sources or output and
-    // its absolute deadline is R9. Ruzt preserves RCX in the trap frame.
+    // its absolute deadline is R9. Preserve r12/RBX as required by the ABI.
+    // Leaf 1 contains the initial eight-bit APIC ID on these four-vCPU guests.
     // All FP instructions stay within this one assembly function: no Rust
     // code can treat the tested registers as call-clobbered across the trap.
     core::arch::naked_asm!(
         "endbr64",
+        "push rbx",
+        "push r12",
         "movdqu xmm15, xmmword ptr [rdi]",
         "fld1",
-        "mov rcx, rsi",
+        "mov r12, rsi",
         "mov r9, rdx",
+        "mov eax, 1",
+        "cpuid",
+        "shr ebx, 24",
+        "mov dword ptr [r12 + 24], ebx",
         "xor edi, edi",
         "xor esi, esi",
         "xor edx, edx",
@@ -52,8 +70,16 @@ unsafe extern "C" fn wait_with_state(
         "xor r8d, r8d",
         "mov eax, {wait}",
         "int 0x80",
-        "movdqu xmmword ptr [rcx], xmm15",
-        "fstp qword ptr [rcx + 16]",
+        "mov r10, rax",
+        "mov eax, 1",
+        "cpuid",
+        "shr ebx, 24",
+        "mov dword ptr [r12 + 28], ebx",
+        "mov rax, r10",
+        "movdqu xmmword ptr [r12], xmm15",
+        "fstp qword ptr [r12 + 16]",
+        "pop r12",
+        "pop rbx",
         "ret",
         wait = const SyscallNumber::WaitAnyUntil as u64,
     )
