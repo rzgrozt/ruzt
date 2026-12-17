@@ -25,6 +25,7 @@ static mut L1: Table = Table([0; 512]);
 static mut L2_DEVICE: Table = Table([0; 512]);
 static mut L2_RAM: Table = Table([0; 512]);
 static mut L3_UART: Table = Table([0; 512]);
+static mut L3_GIC: Table = Table([0; 512]);
 static mut L3_IMAGE: Table = Table([0; 512]);
 
 unsafe extern "C" {
@@ -67,7 +68,7 @@ unsafe fn entry(table: *mut Table, index: usize, descriptor: u64) {
     unsafe { table.cast::<u64>().add(index).write(descriptor) };
 }
 
-fn enable_identity_map() {
+fn enable_identity_map(platform: &crate::fdt::Platform) {
     let text = (&raw const __text_start).addr();
     let ro = (&raw const __ro_start).addr();
     let rw = (&raw const __rw_start).addr();
@@ -80,6 +81,15 @@ fn enable_identity_map() {
         &raw mut L3_UART,
         &raw mut L3_IMAGE,
     );
+    let gic_frames = crate::boot_irq::frames(platform);
+    let gic_block = gic_frames[0] >> 21;
+    // This bootstrap supports the QEMU virt distributor and redistributor
+    // pages within one 2 MiB device block; map only their register pages.
+    assert!(gic_block < RAM >> 21 && gic_block != UART >> 21);
+    assert!(gic_frames
+        .iter()
+        .all(|&a| a.is_multiple_of(PAGE) && a >> 21 == gic_block));
+    let l3_gic = &raw mut L3_GIC;
     // SAFETY: Entry assembly cleared the bootstrap tables as part of BSS.
     // On this one CPU with interrupts masked, Rust has sole table ownership.
     // Linker-defined ranges bound every mapped image page to one L3 table.
@@ -88,6 +98,14 @@ fn enable_identity_map() {
         entry(l1, 1, l2_ram.addr() as u64 | TABLE);
         entry(l2_device, UART >> 21, l3_uart.addr() as u64 | TABLE);
         entry(l3_uart, 0, UART as u64 | TABLE | AF | PXN | UXN);
+        entry(l2_device, gic_block, l3_gic.addr() as u64 | TABLE);
+        for address in gic_frames {
+            entry(
+                l3_gic,
+                (address >> 12) & 511,
+                address as u64 | TABLE | AF | PXN | UXN,
+            );
+        }
         entry(l2_ram, 0, l3_image.addr() as u64 | TABLE);
         for page in (text..end).step_by(PAGE) {
             let protection = if page < ro {
@@ -186,7 +204,7 @@ extern "C" fn rust_entry() -> ! {
         "ruzt-aarch64: FDT RAM {:#x}..{:#x}, GICv3 redistributor at {:#x}, virtual timer INTID {}",
         platform.ram.start, platform.ram.end, platform.gicr.start, platform.virtual_timer_intid,
     );
-    enable_identity_map();
+    enable_identity_map(&platform);
     let sctlr: u64;
     // SAFETY: This is an EL1 status read after installing TTBR0_EL1.
     unsafe { asm!("mrs {sctlr}, sctlr_el1", sctlr = out(reg) sctlr, options(nomem, nostack)) };
@@ -202,6 +220,11 @@ extern "C" fn rust_entry() -> ! {
     let _ = writeln!(
         Serial,
         "ruzt-aarch64: synchronous exception returned to EL1"
+    );
+    crate::boot_irq::verify_timer(&platform);
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: GICv3 delivered and rearmed the virtual timer twice"
     );
     let _ = writeln!(Serial, "ruzt-aarch64: bootstrap complete");
     // SAFETY: QEMU virt (nonsecure, virtualization=off) offers the PSCI

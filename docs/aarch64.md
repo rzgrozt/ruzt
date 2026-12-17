@@ -14,15 +14,17 @@ translations. No in-use FDT data are needed after enabling translation.
 
 The assembly entry installs a private aligned stack and exception vectors,
 then enters freestanding Rust. Bootstrap translation maps only the text,
-read-only data, writable data/stack, and one PL011 Device page. Text is
+read-only data, writable data/stack, one PL011 Device page, and the three GICv3 Device register pages used by the bootstrap. Text is
 read-only/executable at EL1; other pages are execute-never; mappings grant no
 EL0 access. Architectural translations check samples of those permissions and
 unmapped pages without dereferencing invalid addresses. The guest prints
 through PL011 after enabling translation, verifies a designated AArch64
-`BRK` resumes from its handler, and requests clean PSCI power-off. Unexpected
-exceptions stop with syndrome/address diagnostics where UART is reachable.
-Interrupts are masked; the returning bootstrap vector is not a general trap
-frame or an EL0 syscall implementation.
+`BRK` resumes from its handler, and then receives two successive one-shot
+virtual timer IRQs through GICv3. The IRQ vector saves the interrupted integer
+registers, clears the timer source before ending the interrupt, and returns
+to EL1. The guest requests clean PSCI power-off. Unexpected exceptions stop
+with syndrome/address diagnostics where UART is reachable. This does not
+implement SPI routing, a scheduler trap frame or EL0 syscalls.
 
 ## Verify
 
@@ -45,9 +47,9 @@ a host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
    architecture-specific entry in the maintained kernel rather than duplicating
    the kernel. Extend the checked FDT discovery to normalize reserved regions,
    reserve the loaded artifact and establish allocator-backed mappings.
-2. Implement reusable AArch64 exception frames, EL0/EL1 transitions, GICv3
-   local/distributor interrupts and an architectural timer. Verify timer
-   delivery, thread switching, fault containment and syscall return on one CPU.
+2. Promote the verified single-CPU timer and GICv3 IRQ path into reusable HAL
+   components. Implement portable exception frames, EL0/EL1 transitions, SPI
+   routing and thread switching; verify fault containment and syscall return.
 3. Add user address spaces, per-thread context, the native syscall register ABI
    and gated program loading. Run independent ring-3 tasks and the existing
    capability IPC, timed wait, isolation and resource-reclaim scenarios on EL0.
