@@ -9,6 +9,10 @@ use rand_core::TryCryptoRng;
 use zeroize::{Zeroize, Zeroizing};
 
 mod keyring;
+#[cfg(feature = "trusted-handoff")]
+mod handoff;
+#[cfg(feature = "trusted-handoff")]
+pub use handoff::AUTHORIZED_HANDOFF_BYTES;
 pub use keyring::{Header, NormalKey, RecoveryKey, ScratchBlock, HEADER_BYTES, KDF_BLOCKS};
 
 const SUITE: &[u8; 8] = b"RZSEAL01";

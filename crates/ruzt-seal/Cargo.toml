@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+trusted-handoff = []
+
 [dependencies]
 aes-siv = { version = "0.8", default-features = false, features = ["zeroize"] }
 # Enable clearing of the backend key schedules and MAC state as well.
