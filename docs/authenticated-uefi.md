@@ -69,3 +69,37 @@ provision those observed values as a release policy. The only TPM device is a pr
 `swtpm` backend; no host TPM access or unsealing is performed. This joins the
 authentication and measurement checks without granting storage custody or
 proving TPM policy-based key release.
+
+### Signed, measured encrypted storage
+
+The opt-in signed storage test uses the same isolated OVMF/swtpm trust
+boundary and the native VirtIO block and filesystem services:
+
+```sh
+cargo test --locked -p boot-x86_64 --test boot_test \
+  test_authenticated_uefi_pcr_policy_unseal_mount_and_rollback -- --ignored
+```
+
+It requires the same OVMF and signing tools, plus `swtpm`, `tpm2-tools`
+using the swtpm TCTI, `llvm-strip`, and `sha256sum`. It creates its own
+signed boot image, encrypted data disk and TPM state. Only private fixture
+copies of the binaries are stripped; no build artifact is rewritten behind
+another caller. Each cold boot gets an identical copy of the enrolled
+variables template.
+
+The fixture first boots that signed image without provisioned storage keys.
+It collects successful SHA-256 PCR_Extend inputs from that disposable swtpm's
+command transcript. It then replays the actual ordered inputs into the
+boot-cleared simulator, requiring exact equality with the guest's observed
+PCR4/7/9 and with the measured archive's host-side digest. That replay is
+a test provisioning aid, not production remote attestation. The root NV
+index accepts policy read/write only, and the persisted platform secret is
+sealed to the same PCR4/7/9 policy. Firmware-authorized, identically measured
+boots must unlock the native encrypted volume, commit and reopen documents
+after an interrupted publication, then refuse a replay of the entire stale
+data disk without changing it. The BIOS test remains separate and uses
+PCR9 only.
+
+The provisioning credentials, TPM object/index and certificates are temporary
+test values; this is not real-firmware enrollment or the production storage
+provisioning path.
