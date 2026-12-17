@@ -29,6 +29,13 @@ cargo test --locked -p ruzt-image
 printf '\n== Bare-metal x86-64 kernel build ==\n'
 (cd kernel/ruzt-kernel && cargo build --locked --bin ruzt-kernel)
 
+printf '\n== Bare-metal userspace and storage libraries without fixture features ==\n'
+(cd servers && cargo build --locked --target x86_64-unknown-none \
+  -p rootsrv -p consoled -p pcid -p filesrv -p fsprobe \
+  -p virtioblkd -p virtiogpud -p virtioinputd)
+cargo build --locked --target x86_64-unknown-none --lib \
+  -p ruzt-seal -p ruzt-sealed-checkpoint
+
 printf '\n== BIOS, UEFI, userspace and device fixtures (disposable QEMU guests) ==\n'
 cargo test --locked -p boot-x86_64 --test boot_test -- --nocapture --test-threads="$qemu_threads"
 
