@@ -3,3 +3,8 @@ bindeps = true
 
 [target.x86_64-ruzt-kernel]
 runner = "bootimage runner"
+
+[target.x86_64-unknown-none]
+# RustCrypto's AES-NI intrinsics cannot lower under the pinned LLVM soft-float ABI.
+# Select its constant-time software implementation without changing the target ABI.
+rustflags = ["--cfg", 'aes_backend="soft"']
