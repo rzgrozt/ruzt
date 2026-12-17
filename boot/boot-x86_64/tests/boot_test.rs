@@ -960,7 +960,16 @@ fn test_ruztfs_reopens_committed_document_across_guests() {
                 assert!(!stopped.success());
             }
         }
-        let v = ruzt_image::open_read_only(&path).unwrap();
+        let mut v = ruzt_image::open_read_only(&path).unwrap();
+        let retained: Vec<_> = v.snapshots().collect();
+        if i == 0 {
+            assert_eq!(retained.len(), 1);
+            let old = v.read_snapshot(retained[0]).unwrap();
+            let before = old.info(old.lookup(old.root(), "memo").unwrap()).unwrap();
+            assert_eq!((before.id.0, before.version, before.bytes), (2, 1, 0));
+        } else {
+            assert!(retained.is_empty());
+        }
         let store = v.store().unwrap();
         let file = store.lookup(store.root(), "memo").unwrap();
         let info = store.info(file).unwrap();

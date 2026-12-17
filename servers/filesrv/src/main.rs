@@ -262,6 +262,23 @@ impl Service {
     ) -> Result<(Response, Option<usize>), Status> {
         let now = ruzt_runtime::syscall::monotonic_ns().map_err(|_| Status::BadRequest)?;
         let lease = now.saturating_add(ruzt_fs_protocol::EDIT_LEASE_NS);
+        // The unbadged supervisor endpoint is never delegated to clients.
+        // Even a full-access root folder handle is not volume administration.
+        if matches!(
+            request.operation,
+            Operation::SnapshotRetain | Operation::SnapshotNext | Operation::SnapshotRelease
+        ) {
+            if badge != 0 {
+                return Err(Status::Denied);
+            }
+            #[cfg(feature = "dev-volume")]
+            return self
+                .store
+                .snapshot_admin(request)
+                .map(|response| (response, None));
+            #[cfg(not(feature = "dev-volume"))]
+            return Err(Status::Unavailable);
+        }
         let resource = if badge == 0 {
             None
         } else {
@@ -345,6 +362,7 @@ impl Service {
         let mut granted = None;
         let mut response = Response::status(Status::Ok);
         match request.operation {
+            SnapshotRetain | SnapshotNext | SnapshotRelease => return Err(Error::Denied),
             Root => {
                 let root = self.store.root();
                 response = Response::object(self.store.info(root)?, root.access() as u8);

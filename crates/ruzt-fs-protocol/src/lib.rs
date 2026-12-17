@@ -31,6 +31,12 @@ pub enum Operation {
     Restrict = 12,
     Next = 13,
     Remove = 14,
+    /// Supervisor-only; returns the pinned generation as 8 little-endian frame bytes.
+    SnapshotRetain = 15,
+    /// Supervisor-only; returns the first retained generation strictly above value.
+    SnapshotNext = 16,
+    /// Supervisor-only; release the nonzero generation supplied in value.
+    SnapshotRelease = 17,
 }
 
 impl TryFrom<u64> for Operation {
@@ -51,6 +57,9 @@ impl TryFrom<u64> for Operation {
             12 => Self::Restrict,
             13 => Self::Next,
             14 => Self::Remove,
+            15 => Self::SnapshotRetain,
+            16 => Self::SnapshotNext,
+            17 => Self::SnapshotRelease,
             _ => return Err(ErrorCode::BadMessage),
         })
     }
@@ -122,7 +131,11 @@ impl Request {
             || (!named && request.name_len != 0)
             || (renamed && !(1..=MAX_NAME_BYTES as u16).contains(&request.new_name_len))
             || (!renamed && request.new_name_len != 0)
-            || (!matches!(request.operation, Read | Write | Resize | Next) && request.value != 0)
+            || (!matches!(
+                request.operation,
+                Read | Write | Resize | Next | SnapshotNext | SnapshotRelease
+            ) && request.value != 0)
+            || (request.operation == SnapshotRelease && request.value == 0)
             || (!matches!(request.operation, Read | Write) && request.count != 0)
             || request.count > 4096
             || (request.operation != Begin && request.expected_version != 0)
@@ -156,6 +169,7 @@ pub enum Status {
     StaleEdit = 12,
     BadRequest = 13,
     End = 14,
+    Unavailable = 15,
 }
 impl From<Error> for Status {
     fn from(error: Error) -> Self {
@@ -249,6 +263,7 @@ impl Response {
             12 => Status::StaleEdit,
             13 => Status::BadRequest,
             14 => Status::End,
+            15 => Status::Unavailable,
             _ => return Err(ErrorCode::BadMessage),
         };
         let tag = message.data[2];
@@ -319,6 +334,24 @@ mod tests {
             Request::decode(&request.message()),
             Err(ErrorCode::BadMessage)
         );
+    }
+    #[test]
+    fn snapshot_admin_requests_accept_only_their_cursor_or_generation() {
+        let mut keep = Request::new(Operation::SnapshotRetain);
+        assert_eq!(Request::decode(&keep.message()), Ok(keep));
+        keep.value = 9;
+        assert!(Request::decode(&keep.message()).is_err());
+        let mut next = Request::new(Operation::SnapshotNext);
+        next.value = u64::MAX;
+        assert_eq!(Request::decode(&next.message()), Ok(next));
+        next.count = 1;
+        assert!(Request::decode(&next.message()).is_err());
+        let mut release = Request::new(Operation::SnapshotRelease);
+        assert!(Request::decode(&release.message()).is_err());
+        release.value = 1;
+        assert_eq!(Request::decode(&release.message()), Ok(release));
+        let unavailable = Response::status(Status::Unavailable);
+        assert_eq!(Response::decode(&unavailable.message()), Ok(unavailable));
     }
     #[test]
     fn response_codec_checks_status_and_capability_counts() {

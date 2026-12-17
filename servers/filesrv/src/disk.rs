@@ -64,6 +64,41 @@ impl Device for Disk {
 
 pub struct Mounted(pub Volume<Disk>);
 impl Mounted {
+    /// Snapshot operations require a clean durable generation. Operational
+    /// failures with an uncertain write are never reported as success.
+    pub fn snapshot_admin(
+        &mut self,
+        request: ruzt_fs_protocol::Request,
+    ) -> Result<ruzt_fs_protocol::Response, ruzt_fs_protocol::Status> {
+        use ruzt_fs_protocol::{Operation, Response, Status};
+        use ruzt_volume::Error;
+        let classify = |error| match error {
+            Error::Full => Status::NoSpace,
+            Error::Memory => Status::NoMemory,
+            Error::NotFound => Status::NotFound,
+            Error::Dirty => Status::Conflict,
+            // Do not reuse an uncertain volume or acknowledge its mutation.
+            _ => ruzt_runtime::syscall::exit(24),
+        };
+        let generation = match request.operation {
+            Operation::SnapshotRetain => self.0.snapshot().map_err(classify)?,
+            Operation::SnapshotNext => self
+                .0
+                .snapshots()
+                .find(|g| *g > request.value)
+                .ok_or(Status::End)?,
+            Operation::SnapshotRelease => {
+                self.0.release(request.value).map_err(classify)?;
+                return Ok(Response::status(Status::Ok));
+            }
+            _ => return Err(Status::BadRequest),
+        };
+        // The generic reply is status-only: both generation-returning methods
+        // have a fixed-width response in the caller's shared RPC frame.
+        ruzt_ipc::write_frame(super::FRAME, 0, &generation.to_le_bytes())
+            .map_err(|_| Status::BadRequest)?;
+        Ok(Response::status(Status::Ok))
+    }
     pub fn open() -> Self {
         let mut grant = IpcMessage::default();
         ruzt_ipc::recv_with_caps(super::REQUEST, &mut grant, SEND, 3)

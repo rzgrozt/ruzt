@@ -39,12 +39,12 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     super::block_service::delegate(slot(REQUEST))?;
     let root = client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))?;
     assert_eq!(root.response.status, Status::Ok);
+    #[cfg(feature = "dev-volume")]
+    super::write_line("rootsrv: supervised native development volume ready");
     #[cfg(feature = "qemu-fs-test")]
     verify()?;
     #[cfg(feature = "qemu-volume-test")]
     verify_volume()?;
-    #[cfg(feature = "dev-volume")]
-    super::write_line("rootsrv: supervised native development volume ready");
     #[cfg(not(feature = "dev-volume"))]
     super::write_line("rootsrv: supervised volatile native filesystem ready");
     Ok(())
@@ -93,6 +93,25 @@ fn verify() -> Result<(), ErrorCode> {
     const CLIENT_STATUS: u8 = 19;
     const STALE: u8 = 20;
     const DEAD_REPLY: u8 = 21;
+    #[cfg(not(feature = "dev-volume"))]
+    {
+        // Do not pretend that a volatile session can retain durable snapshots.
+        let request = Request::new(Op::SnapshotNext);
+        assert_eq!(
+            client()
+                .call(slot(REQUEST), request, b"", None)?
+                .response
+                .status,
+            Status::Unavailable
+        );
+        assert_eq!(
+            client()
+                .call(slot(ROOT), request, b"", None)?
+                .response
+                .status,
+            Status::Denied
+        );
+    }
     let mut create = named(Op::Create, b"Documents");
     create.kind = 2;
     let documents = client().call(slot(ROOT), create, b"Documents", Some(slot(DOCUMENTS)))?;
@@ -384,6 +403,27 @@ fn verify_volume() -> Result<(), ErrorCode> {
         create.kind = 1;
         let file = client().call(slot(ROOT), create, name, Some(slot(FILE)))?;
         assert_eq!(file.response.status, Status::Ok);
+        let retained = snapshot_generation(Op::SnapshotRetain, 0)?.ok_or(ErrorCode::BadMessage)?;
+        assert_eq!(snapshot_generation(Op::SnapshotRetain, 0)?, Some(retained));
+        assert_eq!(snapshot_generation(Op::SnapshotNext, 0)?, Some(retained));
+        assert_eq!(snapshot_generation(Op::SnapshotNext, retained)?, None);
+        assert_eq!(
+            client()
+                .call(slot(ROOT), Request::new(Op::SnapshotRetain), b"", None)?
+                .response
+                .status,
+            Status::Denied
+        );
+        assert_eq!(
+            client()
+                .call(slot(FILE), Request::new(Op::SnapshotNext), b"", None)?
+                .response
+                .status,
+            Status::Denied
+        );
+        super::write_line(
+            "rootsrv: only the volume supervisor retained a snapshot of the empty document",
+        );
         let mut begin = Request::new(Op::Begin);
         begin.expected_version = 1;
         assert_eq!(
@@ -462,9 +502,58 @@ fn verify_volume() -> Result<(), ErrorCode> {
         );
         client().read_buffer(&mut data[..4])?;
         assert_eq!(&data[..4], b"tail");
+        let retained = snapshot_generation(Op::SnapshotNext, 0)?.ok_or(ErrorCode::BadMessage)?;
+        assert_eq!(snapshot_generation(Op::SnapshotNext, retained)?, None);
+        let mut release = Request::new(Op::SnapshotRelease);
+        release.value = retained;
+        assert_eq!(
+            client()
+                .call(slot(FILE), release, b"", None)?
+                .response
+                .status,
+            Status::Denied
+        );
+        assert_eq!(
+            client()
+                .call(slot(REQUEST), release, b"", None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        assert_eq!(
+            client()
+                .call(slot(REQUEST), release, b"", None)?
+                .response
+                .status,
+            Status::NotFound
+        );
+        assert_eq!(snapshot_generation(Op::SnapshotNext, 0)?, None);
+        super::write_line(
+            "rootsrv: supervisor released the retained pre-save generation after reboot",
+        );
         super::write_line(
             "rootsrv: RuztFS recovered the same document identity, version and bytes after reboot",
         );
     }
     Ok(())
+}
+
+#[cfg(feature = "qemu-volume-test")]
+fn snapshot_generation(op: Op, cursor: u64) -> Result<Option<u64>, ErrorCode> {
+    let mut request = Request::new(op);
+    request.value = cursor;
+    let response = client().call(slot(REQUEST), request, b"", None)?.response;
+    match response.status {
+        Status::Ok => {
+            let mut bytes = [0; 8];
+            client().read_buffer(&mut bytes)?;
+            let generation = u64::from_le_bytes(bytes);
+            if generation <= cursor {
+                return Err(ErrorCode::BadMessage);
+            }
+            Ok(Some(generation))
+        }
+        Status::End if op == Op::SnapshotNext => Ok(None),
+        _ => Err(ErrorCode::BadMessage),
+    }
 }

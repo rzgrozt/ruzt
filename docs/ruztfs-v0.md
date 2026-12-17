@@ -35,8 +35,16 @@ valid generation if the newest live tree is damaged. If neither can be
 validated, it returns an error. SHA-256 **is not authentication** against a
 writer who can recompute the hashes.
 
-Snapshots are retained/released through the storage library; host inspection
-lists and validates them. The two most recent checkpoint references and retained
+The supervisor's unbadged endpoint can retain the live generation, enumerate
+retained generations in order and release one. Ordinary file, edit and folder
+capabilities (including the root folder) cannot use these operations. Volatile
+sessions return Unavailable. Retain is idempotent and returns the generation
+in the first eight little-endian frame bytes; Next takes a generation cursor
+(zero starts enumeration) and returns the next generation in the same format
+or End. Release takes a nonzero generation; a repeated release returns NotFound.
+These are administrator operations, not a new unprivileged document API.
+The guest has no snapshot browser or “restore in place” operation. Read-only
+host inspection can list and validate retained snapshots. The two most recent checkpoint references and retained
 snapshots pin extents. A superseded checkpoint is durably replaced before its
 last-reference extents may be reused. File identities and committed versions
 survive remount; capability grants, open edits and leases do not. This is not a
@@ -57,6 +65,11 @@ byte for byte without either volume fault-injection feature. The other commits
 a 4100-byte document, stops the filesystem service between the replacement's
 data flush and checkpoint publication, confirms the caller receives no success,
 and kills that disposable QEMU process rather than shutting the guest down.
+The supervisor pins the initial, empty document generation before the
+acknowledged save. Ordinary document and root-folder grants are denied
+administrative access; host inspection confirms that the pinned tree still
+contains the empty version while the live tree contains the saved bytes.
+The supervisor enumerates and releases that snapshot after reboot.
 A fresh guest and the separate read-only host mount verify the old identity,
 version and all bytes. Abruptly stopping QEMU is not the same as cutting power
 to the host drive. The host fault model separately injects dropped and torn
