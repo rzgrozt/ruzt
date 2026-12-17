@@ -469,6 +469,7 @@ enum Services {
     CpuBoundConsole,
     FloatingPointConsole,
     FaultingConsole,
+    ExtendedStateConsole,
     ExitingConsole,
     GpuConsole,
     BlockConsole,
@@ -1051,11 +1052,30 @@ fn test_user_exit_closes_ipc_and_keeps_the_other_process_running() {
     assert_console_shutdown_isolated(Services::ExitingConsole, "exit status 23", "exit status 23");
 }
 
+#[test]
+fn test_x86_rejects_unsupported_avx_and_keeps_the_peer_running() {
+    assert_console_shutdown_isolated(
+        Services::ExtendedStateConsole,
+        "instruction exception",
+        "fault vector 6",
+    );
+}
+
 fn assert_console_shutdown_isolated(services: Services, reason: &str, observed_status: &str) {
     let temp = tempfile::tempdir().expect("Failed to create boot test directory");
-    let disk_image = build_image(temp.path(), "qemu-rootsrv-test", services);
+    let extended = matches!(services, Services::ExtendedStateConsole);
+    let kernel = if extended {
+        "qemu-rootsrv-test,qemu-smp-test"
+    } else {
+        "qemu-rootsrv-test"
+    };
+    let disk_image = build_image(temp.path(), kernel, services);
     let serial_path = temp.path().join("serial.log");
-    let mut vm = start_guest(&disk_image, &serial_path);
+    let mut vm = if extended {
+        start_guest_with_devices(&disk_image, &serial_path, &["-cpu", "max", "-smp", "4"])
+    } else {
+        start_guest(&disk_image, &serial_path)
+    };
     wait_for_serial(
         &mut vm.child,
         &serial_path,
@@ -1071,6 +1091,22 @@ fn assert_console_shutdown_isolated(services: Services, reason: &str, observed_s
     );
     monitor(&mut vm.child, "quit");
     assert!(vm.child.wait().expect("Failed to wait for QEMU").success());
+    if extended {
+        let feature_check = "consoled: AVX-capable CPU has OSXSAVE disabled";
+        assert_markers(
+            &serial,
+            &[
+                "SMP initialized 3 secondary CPUs",
+                feature_check,
+                "user process consoled terminated: instruction exception",
+                "rootsrv: restarted console acknowledged IPC",
+                feature_check,
+                "user process consoled terminated: instruction exception",
+                "rootsrv: Space key received",
+            ],
+        );
+        assert!(!serial.contains("AVX unexpectedly returned"));
+    }
     assert_markers(
         &serial,
         &[
@@ -1149,6 +1185,9 @@ fn build_firmware_image(
             }
             Services::FloatingPointConsole => build.args(["--features", "consoled/qemu-fp-test"]),
             Services::FaultingConsole => build.args(["--features", "consoled/qemu-fault-test"]),
+            Services::ExtendedStateConsole => {
+                build.args(["--features", "consoled/qemu-xstate-policy-test"])
+            }
             Services::ExitingConsole => build.args(["--features", "consoled/qemu-exit-test"]),
             Services::GpuConsole => build.args(["--features","rootsrv/qemu-gpu-test,virtiogpud/qemu-restart-test"]),
             Services::BlockConsole => build.args([

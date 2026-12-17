@@ -7,6 +7,8 @@ extern crate alloc;
 mod dma;
 #[cfg(feature = "qemu-fp-test")]
 mod qemu_fp;
+#[cfg(feature = "qemu-xstate-policy-test")]
+mod qemu_xstate;
 
 use ruzt_abi::{
     console, CapRights, ErrorCode, IpcMessage, RetypeKind, FRAME_BYTES, PROCESS_ADDRESS_SPACE,
@@ -342,7 +344,9 @@ fn run_shutdown_test() {
         uart_write(b"consoled: delegated scratch and anonymous page mapped\n");
         check_heap_budget();
     }
-    #[cfg(feature = "qemu-fault-test")]
+    #[cfg(feature = "qemu-xstate-policy-test")]
+    qemu_xstate::verify_unsupported_avx();
+    #[cfg(all(feature = "qemu-fault-test", not(feature = "qemu-xstate-policy-test")))]
     // SAFETY: This test deliberately raises a user instruction exception.
     unsafe {
         core::arch::asm!("ud2", options(noreturn, nomem, nostack))

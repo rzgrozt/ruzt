@@ -170,6 +170,11 @@ to resume on a different CPU. That check uses the same context switch as
 ring 3, but does not itself establish ring-3 migration or encrypted-volume
 readiness. AVX and other extended state remain unsupported.
 
+The four-vCPU extended-state policy fixture checks that a CPU advertising
+AVX and XSAVE exposes OSXSAVE as disabled to userspace. An ordinary AVX
+instruction must fault with vector 6; the supervisor then reclaims the
+console's resources, starts a replacement, and continues serving input.
+
 ## Graphical boot
 
 Run these commands from the repository root with QEMU's GTK display backend installed.
