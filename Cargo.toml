@@ -21,6 +21,7 @@ members = [
     "servers/filesrv",
     "servers/fsprobe",
     "servers/virtioblkd",
+    "servers/virtiogpud",
 ]
 resolver = "2"
 
