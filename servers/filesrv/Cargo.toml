@@ -8,6 +8,7 @@ qemu-test = []
 dev-volume = ["dep:ruzt-volume"]
 qemu-volume-test = ["dev-volume"]
 qemu-sealed-volume-test = ["qemu-volume-test", "ruzt-volume/fixture-anchor", "dep:ruzt-seal", "dep:zeroize"]
+qemu-sealed-normal-test = ["qemu-sealed-volume-test"]
 qemu-remount-test = ["qemu-volume-test"]
 
 [dependencies]

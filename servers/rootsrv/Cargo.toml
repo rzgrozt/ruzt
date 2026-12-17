@@ -15,6 +15,7 @@ qemu-fs-test = []
 dev-volume = []
 qemu-volume-test = ["dev-volume"]
 qemu-sealed-volume-test = ["qemu-volume-test"]
+qemu-sealed-normal-test = ["qemu-sealed-volume-test"]
 qemu-input-test = []
 qemu-remount-test = ["qemu-volume-test"]
 

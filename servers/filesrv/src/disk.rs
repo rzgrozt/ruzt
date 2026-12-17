@@ -7,6 +7,8 @@ use ruzt_volume::Volume;
 use ruzt_volume::{Block, Device};
 #[cfg(feature = "qemu-sealed-volume-test")]
 mod sealed_fixture;
+#[cfg(feature = "qemu-sealed-normal-test")]
+mod unlock;
 
 const SEND: u64 = 7;
 const RECV: u64 = 8;

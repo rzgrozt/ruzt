@@ -42,3 +42,7 @@ panic = "abort"
 # optimized in development as in release; do not enlarge all guest stacks.
 [profile.dev.package.blake2]
 opt-level = 2
+
+# Keep the full Argon2id profile usable in debug freestanding builds as well.
+[profile.dev.package.argon2]
+opt-level = 2

@@ -475,6 +475,7 @@ enum Services {
     VolumeConsole,
     RecoverVolumeConsole,
     SealedVolumeConsole,
+    SealedNormalVolumeConsole,
     MountedVolume,
 }
 
@@ -1152,6 +1153,9 @@ fn build_firmware_image(
                 "--features",
                 "rootsrv/qemu-remount-test,filesrv/qemu-remount-test",
             ]),
+            Services::SealedNormalVolumeConsole => build
+                .env("RUZT_SEALED_QEMU_RECOVERY", std::fs::read_to_string(temp.join("sealed-fixture-key.hex")).expect("fixture-only material"))
+                .args(["--features", "rootsrv/qemu-sealed-normal-test,filesrv/qemu-sealed-normal-test"]),
             Services::SealedVolumeConsole => build
                 .env("RUZT_SEALED_QEMU_RECOVERY", std::fs::read_to_string(temp.join("sealed-fixture-key.hex")).expect("fixture-only recovery material"))
                 .args(["--features", "rootsrv/qemu-sealed-volume-test,filesrv/qemu-sealed-volume-test"]),
@@ -1644,4 +1648,57 @@ fn test_sealed_native_hierarchy_reopens_across_guests_without_accepting_unpublis
         );
     }
     assert_eq!(std::fs::read(image).unwrap(), damaged);
+}
+
+#[test]
+fn test_sealed_native_normal_unlock_uses_private_budget_without_recovery_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let image = temp.path().join("disposable-normal-unlock.img");
+    let materials = sealed::provision(&image);
+    std::fs::write(
+        temp.path().join("sealed-fixture-key.hex"),
+        sealed::hex(&materials),
+    )
+    .unwrap();
+    let boot = build_image(
+        temp.path(),
+        "qemu-rootsrv-test,unlock-memory",
+        Services::SealedNormalVolumeConsole,
+    );
+    let drive = format!(
+        "if=none,id=native,format=raw,cache=writeback,file={}",
+        image.display()
+    );
+    let devices = [
+        "-machine",
+        "q35",
+        "-m",
+        "512",
+        "-cpu",
+        "max",
+        "-device",
+        "intel-iommu,caching-mode=on,intremap=on",
+        "-drive",
+        &drive,
+        "-device",
+        "virtio-blk-pci,drive=native,addr=5,disable-legacy=on,iommu_platform=on",
+    ];
+    let marker = "rootsrv: no success for sealed commit whose external root was not published";
+    {
+        let log = temp.path().join("normal-unlock.log");
+        let mut guest = start_guest_with_devices(&boot, &log, &devices);
+        let text = wait_for_serial(
+            &mut guest.child,
+            &log,
+            marker,
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        assert_markers(&text,&[
+            "filesrv: normal unlock authenticated with private 64 MiB Argon2id scratch released",
+            "filesrv: encrypted native volume mounted with disposable QEMU trust fixture",
+            "rootsrv: two encrypted documents durably acknowledged through native filesystem RPC",
+            marker,
+        ]);
+    }
+    sealed::verify(&image, &materials);
 }

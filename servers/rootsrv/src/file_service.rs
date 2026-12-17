@@ -37,6 +37,9 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     spawn()?;
     #[cfg(feature = "dev-volume")]
     super::block_service::delegate(slot(REQUEST))?;
+    #[cfg(feature = "qemu-sealed-normal-test")]
+    let root = await_initial_unlock()?;
+    #[cfg(not(feature = "qemu-sealed-normal-test"))]
     let root = client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))?;
     assert_eq!(root.response.status, Status::Ok);
     #[cfg(feature = "dev-volume")]
@@ -50,6 +53,34 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     #[cfg(not(feature = "dev-volume"))]
     super::write_line("rootsrv: supervised volatile native filesystem ready");
     Ok(())
+}
+
+#[cfg(feature = "qemu-sealed-normal-test")]
+fn await_initial_unlock() -> Result<ruzt_fs_client::Reply, ErrorCode> {
+    // Don't resend Root, reuse grants, or make a retry budget for mutation.
+    // The fixture-only notice uses separate process startup authority.
+    let ready = slot(14);
+    ruzt_ipc::retype(ROOTSRV_UNTYPED, ready, RetypeKind::Endpoint)?;
+    let mut grant = IpcMessage {
+        cap_count: 1,
+        ..IpcMessage::default()
+    };
+    grant.caps[0] = CapTransferSlot {
+        cptr: ready,
+        rights: CapRights::WRITE,
+        badge: 0,
+    };
+    let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(60_000_000_000);
+    ruzt_ipc::send_until(slot(REQUEST), &grant, deadline)?;
+    let event = ruzt_ipc::wait_any_until(&[ready, slot(STATUS)], deadline)?;
+    ruzt_ipc::delete(ready)?;
+    if event.index != 0
+        || event.kind != ruzt_abi::WAIT_MESSAGE
+        || event.message != IpcMessage::default()
+    {
+        return Err(ErrorCode::NotFound);
+    }
+    client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))
 }
 
 fn spawn() -> Result<(), ErrorCode> {
@@ -70,7 +101,11 @@ fn spawn() -> Result<(), ErrorCode> {
         rights: CapRights::WRITE,
         badge: 0,
     };
-    let result = ruzt_ipc::spawn_program(slot(PROGRAM), slot(STATUS), &grants, 1, slot(MEMORY));
+    #[cfg(feature = "qemu-sealed-normal-test")]
+    let allocation = ruzt_abi::ROOTSRV_UNLOCK_UNTYPED;
+    #[cfg(not(feature = "qemu-sealed-normal-test"))]
+    let allocation = slot(MEMORY);
+    let result = ruzt_ipc::spawn_program(slot(PROGRAM), slot(STATUS), &grants, 1, allocation);
     if result.is_err() {
         ruzt_ipc::delete(slot(REQUEST))?;
     }

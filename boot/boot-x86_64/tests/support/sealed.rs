@@ -40,14 +40,15 @@ impl Device for Image {
 
 /// Only fixtures may copy exported recovery bytes into a bootstrap binary.
 /// All generated values belong exclusively to a new disposable test file.
-pub fn provision(path: &Path) -> [u8; 80] {
+pub fn provision(path: &Path) -> [u8; 112] {
     let master = MasterKey::generate(&mut OsRng).expect("host test entropy");
     let recovery = RecoveryKey::generate(&mut OsRng).expect("host test recovery entropy");
     let mut platform = [0; 32];
     OsRng.try_fill_bytes(&mut platform).unwrap();
-    let mut out = [0; 80];
+    let mut out = [0; 112];
     out[..16].copy_from_slice(&master.volume_id());
-    out[16..].copy_from_slice(recovery.backup_bytes());
+    out[16..80].copy_from_slice(recovery.backup_bytes());
+    out[80..112].copy_from_slice(&platform);
     let normal = NormalKey::derive(
         master.volume_id(),
         b"QEMU-only sealed storage passphrase",
@@ -78,7 +79,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn verify(image: &Path, material: &[u8; 80]) {
+pub fn verify(image: &Path, material: &[u8; 112]) {
     let file = File::open(image).unwrap();
     let mut device = Image(file.try_clone().unwrap());
     let mut header = [0; BLOCK_BYTES];
@@ -88,7 +89,7 @@ pub fn verify(image: &Path, material: &[u8; 80]) {
         .unlock_recovery(
             material[..16].try_into().unwrap(),
             &RecoveryKey::from_backup(
-                material[16..]
+                material[16..80]
                     .try_into()
                     .map(zeroize::Zeroizing::new)
                     .unwrap(),
