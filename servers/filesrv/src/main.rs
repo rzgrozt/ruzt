@@ -93,6 +93,14 @@ fn main() -> ! {
             }
             continue;
         }
+        #[cfg(feature = "qemu-volume-test")]
+        if message.sender_badge == 0 && message.label == ruzt_fs_protocol::TEST_CUT_AFTER_FLUSH {
+            disk::CUT_AFTER_FLUSH.store(true, core::sync::atomic::Ordering::Relaxed);
+            discard(FRAME);
+            let _ = reply(Response::status(Status::Ok), None);
+            discard(REPLY);
+            continue;
+        }
         #[cfg(feature = "qemu-test")]
         if message.sender_badge == 0 && message.label == ruzt_fs_protocol::TEST_EXIT {
             ruzt_runtime::syscall::exit(23);

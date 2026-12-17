@@ -6,6 +6,7 @@ edition = "2021"
 [features]
 qemu-test = []
 dev-volume = ["dep:ruzt-volume"]
+qemu-volume-test = ["dev-volume"]
 
 [dependencies]
 ruzt-abi = { path = "../../crates/ruzt-abi" }

@@ -8,6 +8,11 @@ const SEND: u64 = 7;
 const RECV: u64 = 8;
 const FRAME: u64 = 9;
 pub struct Disk(u64);
+#[cfg(feature = "qemu-volume-test")]
+use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "qemu-volume-test")]
+pub static CUT_AFTER_FLUSH: AtomicBool = AtomicBool::new(false);
+
 fn exchange(request: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
     let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(1_000_000_000);
     ruzt_ipc::send_until(SEND, request, deadline)?;
@@ -44,6 +49,15 @@ impl Device for Disk {
     }
     fn flush(&mut self) -> Result<(), ErrorCode> {
         operation(block::FLUSH, 0)?;
+        #[cfg(feature = "qemu-volume-test")]
+        if CUT_AFTER_FLUSH.load(Ordering::Relaxed) {
+            // Stop this service before the checkpoint write. The host boots a
+            // fresh guest and checks the last acknowledged document.
+            ruzt_runtime::debug_print(format_args!(
+                "filesrv: interrupted replacement after data flush before checkpoint publication\n"
+            ));
+            ruzt_runtime::syscall::exit(25);
+        }
         Ok(())
     }
 }

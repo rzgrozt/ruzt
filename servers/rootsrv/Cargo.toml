@@ -11,6 +11,7 @@ qemu-block-test = []
 qemu-ipc-badge-test = []
 qemu-fs-test = []
 dev-volume = []
+qemu-volume-test = ["dev-volume"]
 
 [dependencies]
 ruzt-fs-client = { path = "../../crates/ruzt-fs-client" }
