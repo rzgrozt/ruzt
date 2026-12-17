@@ -23,24 +23,88 @@ pub(super) struct Display {
     width: u32,
     height: u32,
     lost: Option<ErrorCode>,
+    running: bool,
+    #[cfg(not(feature = "qemu-gpu-test"))]
+    retry: bool,
 }
-pub(super) fn start() -> Result<Option<Display>, ErrorCode> {
+fn start() -> Result<Option<Display>, ErrorCode> {
     let Some(address) = super::pci_service::find(0x1050_1af4)? else {
         return Ok(None);
     };
     ruzt_ipc::create_cnode(ROOTSRV_UNTYPED, u64::from(TABLE), 4)?;
-    ruzt_ipc::open_boot_program(ROOTSRV_BOOT_PROGRAMS, "virtiogpud", slot(PROGRAM))?;
-    ruzt_driver_sdk::claim_pci_device(ROOTSRV_PCI_CONTROL, slot(DEVICE), address)?;
-    // 2 MiB of private DMA, plus process image, heap, stacks and page tables.
-    ruzt_ipc::split_untyped(ROOTSRV_UNTYPED, slot(MEMORY), 22)?;
-    ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(FRAME), RetypeKind::Frame)?;
     let mut display = Display {
         width: 0,
         height: 0,
         lost: None,
+        running: false,
+        #[cfg(not(feature = "qemu-gpu-test"))]
+        retry: true,
     };
-    display.spawn()?;
+    let result = (|| {
+        ruzt_ipc::open_boot_program(ROOTSRV_BOOT_PROGRAMS, "virtiogpud", slot(PROGRAM))?;
+        ruzt_driver_sdk::claim_pci_device(ROOTSRV_PCI_CONTROL, slot(DEVICE), address)?;
+        // 2 MiB of private DMA, plus program, heap, stacks and page tables.
+        ruzt_ipc::split_untyped(ROOTSRV_UNTYPED, slot(MEMORY), 22)?;
+        ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(FRAME), RetypeKind::Frame)?;
+        display.spawn()
+    })();
+    if let Err(error) = result {
+        debug_assert!(!display.running);
+        ruzt_ipc::delete(u64::from(TABLE))?;
+        return Err(error);
+    }
     Ok(Some(display))
+}
+
+#[cfg(not(feature = "qemu-gpu-test"))]
+pub(super) fn start_normal() -> Option<Display> {
+    match start() {
+        Ok(Some(mut gpu)) => {
+            gpu.announce();
+            Some(gpu)
+        }
+        Ok(None) => None,
+        Err(error) => {
+            ruzt_runtime::debug_print(format_args!(
+                "rootsrv: optional VirtIO GPU unavailable: {error:?}\n"
+            ));
+            None
+        }
+    }
+}
+
+// The supervisor handles only kernel-confirmed process exit, not a guessed
+// failure from an RPC deadline. One replacement, then keep fallback alive.
+#[cfg(not(feature = "qemu-gpu-test"))]
+pub(super) fn handle_exit(display: &mut Option<Display>) {
+    let Some(mut gpu) = display.take() else {
+        return;
+    };
+    if let Err(error) = gpu.retire() {
+        ruzt_runtime::debug_print(format_args!(
+            "rootsrv: optional VirtIO GPU stopped; cleanup deferred: {error:?}\n"
+        ));
+        return;
+    }
+    if core::mem::take(&mut gpu.retry) {
+        match gpu.spawn() {
+            Ok(()) => {
+                super::write_line("rootsrv: replacing optional VirtIO GPU with fresh endpoints");
+                gpu.announce();
+                *display = Some(gpu);
+                return;
+            }
+            Err(error) => ruzt_runtime::debug_print(format_args!(
+                "rootsrv: GPU replacement could not start: {error:?}\n"
+            )),
+        }
+    }
+    match ruzt_ipc::delete(u64::from(TABLE)) {
+        Ok(()) => super::write_line("rootsrv: optional VirtIO GPU retired; continuing without it"),
+        Err(error) => ruzt_runtime::debug_print(format_args!(
+            "rootsrv: GPU resources remain unavailable: {error:?}\n"
+        )),
+    }
 }
 
 impl Display {
@@ -73,7 +137,30 @@ impl Display {
             ruzt_ipc::delete(slot(REQUEST))?;
             return Err(e);
         }
+        self.running = true;
         self.lost = None;
+        Ok(())
+    }
+
+    #[cfg(not(feature = "qemu-gpu-test"))]
+    fn announce(&mut self) {
+        match self.initialize() {
+            Ok(()) => ruzt_runtime::debug_print(format_args!(
+                "rootsrv: isolated VirtIO GPU ready at {}x{}\n",
+                self.width, self.height
+            )),
+            Err(error) => ruzt_runtime::debug_print(format_args!(
+                "rootsrv: optional VirtIO GPU initialization failed: {error:?}\n"
+            )),
+        }
+    }
+
+    #[cfg(not(feature = "qemu-gpu-test"))]
+    pub(super) fn status_slot(&self) -> u64 {
+        slot(STATUS)
+    }
+
+    fn initialize(&mut self) -> Result<(), ErrorCode> {
         let geometry = self.exchange(&IpcMessage {
             label: display::GEOMETRY,
             ..Default::default()
@@ -103,11 +190,13 @@ impl Display {
         verify(self.exchange(&attach)?)
     }
 
-    pub(super) fn geometry(&self) -> (u32, u32) {
+    #[cfg(feature = "qemu-gpu-test")]
+    fn geometry(&self) -> (u32, u32) {
         (self.width, self.height)
     }
 
-    pub(super) fn stage(&mut self, r: display::Region, bgrx: &[u8]) -> Result<(), ErrorCode> {
+    #[cfg(feature = "qemu-gpu-test")]
+    fn stage(&mut self, r: display::Region, bgrx: &[u8]) -> Result<(), ErrorCode> {
         self.check_session()?;
         if r.bytes() != Some(bgrx.len())
             || r.x.checked_add(r.width).is_none_or(|v| v > self.width)
@@ -118,7 +207,8 @@ impl Display {
         ruzt_ipc::write_frame(slot(FRAME), 0, bgrx)?;
         verify(self.exchange(&r.message())?)
     }
-    pub(super) fn present(&mut self) -> Result<(), ErrorCode> {
+    #[cfg(feature = "qemu-gpu-test")]
+    fn present(&mut self) -> Result<(), ErrorCode> {
         verify(self.exchange(&IpcMessage {
             label: display::PRESENT,
             ..Default::default()
@@ -148,7 +238,14 @@ impl Display {
 
     /// An uncertain batch is never replayed. A timeout is not evidence the
     /// old driver exited: return WouldBlock until the kernel reports status.
-    pub(super) fn recover(&mut self) -> Result<(), ErrorCode> {
+    #[cfg(feature = "qemu-gpu-test")]
+    fn recover(&mut self) -> Result<(), ErrorCode> {
+        self.retire()?;
+        self.spawn()?;
+        self.initialize()
+    }
+
+    fn retire(&mut self) -> Result<(), ErrorCode> {
         ruzt_ipc::poll_process(slot(STATUS))?;
         for i in [DEVICE, MEMORY, FRAME] {
             ruzt_ipc::revoke(slot(i))?;
@@ -156,7 +253,8 @@ impl Display {
         for i in [REQUEST, REPLY, STATUS] {
             ruzt_ipc::delete(slot(i))?;
         }
-        self.spawn()
+        self.running = false;
+        Ok(())
     }
 }
 
@@ -180,6 +278,7 @@ fn verify(reply: IpcMessage) -> Result<(), ErrorCode> {
 #[cfg(feature = "qemu-gpu-test")]
 pub(super) fn verify_gpu() -> Result<(), ErrorCode> {
     let mut gpu = start()?.ok_or(ErrorCode::NotFound)?;
+    gpu.initialize()?;
     let (w, h) = gpu.geometry();
     if (w, h) != (640, 480) {
         return Err(ErrorCode::BadMessage);
