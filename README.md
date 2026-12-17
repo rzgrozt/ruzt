@@ -106,9 +106,10 @@ The block supervisor replaces a failed service and retries a read once. Interrup
 
 Run `tools/verify-x86-kernel.sh` for the supported x86-64 host, bare-metal build,
 and local QEMU matrix. Use `--cet` separately on a KVM host that exposes both
-required CPU features, or `--tpm` with swtpm and tpm2-tools for opt-in measured
-storage and trust tests. See [kernel verification](docs/x86-kernel-verification.md)
-for scope and interpretation.
+required CPU features, and `--tpm` or `--signed-tpm` for the optional measured
+storage suites. See [kernel verification](docs/x86-kernel-verification.md)
+for prerequisites and scope. For the separate AArch64 QEMU proof, run
+`tools/verify-aarch64-kernel.sh`.
 
 From the repository root, run the host tests for the ABI, capability types, x86_64 HAL, and kernel.
 

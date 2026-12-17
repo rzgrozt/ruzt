@@ -51,7 +51,7 @@ export RUZT_QEMU_BUILD_CACHE="$cache"
 
 printf '\n== Host library tests ==\n'
 cargo test --locked --lib \
-  -p ruzt-abi -p ruzt-cap -p ruzt-elf -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel \
+  -p ruzt-abi -p ruzt-cap -p ruzt-elf -p ruzt-enrollment -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel \
   -p ruzt-virtio -p ruzt-fs -p ruzt-fs-protocol -p ruzt-volume \
   -p ruzt-seal -p ruzt-sealed-checkpoint
 
@@ -66,7 +66,7 @@ printf '\n== Bare-metal userspace and storage libraries without fixture features
   -p rootsrv -p consoled -p pcid -p filesrv -p fsprobe \
   -p virtioblkd -p virtiogpud -p virtioinputd -p trustd -p unlockd)
 cargo build --locked --target x86_64-unknown-none --lib \
-  -p ruzt-seal -p ruzt-sealed-checkpoint
+  -p ruzt-seal -p ruzt-sealed-checkpoint -p ruzt-enrollment
 
 printf '\n== BIOS, UEFI, userspace and device fixtures (disposable QEMU guests) ==\n'
 cargo test --locked -p boot-x86_64 --test boot_test -- --nocapture --test-threads="$qemu_threads"
