@@ -9,6 +9,8 @@ use ruzt_volume::{Block, Device};
 mod brokered;
 #[cfg(feature = "brokered-volume")]
 mod remote_anchor;
+#[cfg(feature = "qemu-sealed-broker-remount-test")]
+pub(crate) use remote_anchor::CUT_AFTER_ANCHOR;
 #[cfg(all(feature = "qemu-sealed-volume-test", not(feature = "brokered-volume")))]
 mod sealed_fixture;
 #[cfg(all(feature = "qemu-sealed-normal-test", not(feature = "brokered-volume")))]

@@ -10,6 +10,7 @@ qemu-volume-test = ["dev-volume"]
 qemu-sealed-volume-test = ["qemu-volume-test", "ruzt-volume/fixture-anchor", "dep:ruzt-seal", "dep:zeroize"]
 qemu-sealed-normal-test = ["qemu-sealed-volume-test"]
 qemu-sealed-brokered-test = ["qemu-sealed-volume-test", "brokered-volume"]
+qemu-sealed-broker-remount-test = ["qemu-sealed-brokered-test"]
 brokered-volume = ["dev-volume", "dep:ruzt-seal", "ruzt-seal/trusted-handoff", "dep:zeroize"]
 qemu-remount-test = ["qemu-volume-test"]
 

@@ -136,9 +136,15 @@ impl ruzt_volume::sealed::Anchor for HostWitness {
         Err(())
     }
 }
+pub fn verify_tpm_remount(image: &Path, material: &[u8; 112], selected: &[u8]) {
+    let root = ruzt_volume::sealed::Commitment::from_trusted_bytes(selected).unwrap();
+    assert_eq!(root.sequence().get(), 9);
+    verify_with(image, material, HostWitness(root), true);
+}
+
 pub fn verify_tpm_selected(image: &Path, material: &[u8; 112], selected: &[u8]) {
     let root = ruzt_volume::sealed::Commitment::from_trusted_bytes(selected).unwrap();
-    verify_with(image, material, HostWitness(root));
+    verify_with(image, material, HostWitness(root), false);
     let mut raw = Image(File::open(image).unwrap());
     let mut former_anchor = [0; BLOCK_BYTES];
     raw.read(PHYSICAL_BLOCKS - 1, &mut former_anchor).unwrap();
@@ -150,11 +156,16 @@ pub fn verify(image: &Path, material: &[u8; 112]) {
         image,
         material,
         DiskAnchor::new(Image(File::open(image).unwrap())).unwrap(),
+        false,
     )
 }
 
-fn verify_with<A: ruzt_volume::sealed::Anchor>(image: &Path, material: &[u8; 112], anchor: A)
-where
+fn verify_with<A: ruzt_volume::sealed::Anchor>(
+    image: &Path,
+    material: &[u8; 112],
+    anchor: A,
+    remounted: bool,
+) where
     A::Error: core::fmt::Debug,
 {
     let file = File::open(image).unwrap();
@@ -162,22 +173,23 @@ where
     let mut v = Volume::mount(TreeDevice(Image(file)), anchor, master).unwrap();
     let store = v.store().unwrap();
     let project = store.lookup(store.root(), "Private project").unwrap();
-    for (name, id, expected) in [
-        (
-            "private-memo.md",
-            3,
-            [&[0x59u8; 4096][..], b"keep"].concat(),
-        ),
-        ("second-note.txt", 4, b"private note #2".to_vec()),
+    let memo = if remounted {
+        [&b"lose"[..], &[0x59u8; 4092], &b"live"[..]].concat()
+    } else {
+        [&[0x59u8; 4096][..], b"keep"].concat()
+    };
+    for (name, id, version, expected) in [
+        ("private-memo.md", 3, if remounted { 4 } else { 2 }, memo),
+        ("second-note.txt", 4, 2, b"private note #2".to_vec()),
     ] {
         let file = store.lookup(project, name).unwrap();
         let info = store.info(file).unwrap();
         assert_eq!(
             (info.id.0, info.version, info.bytes),
-            (id, 2, expected.len() as u64)
+            (id, version, expected.len() as u64)
         );
         let mut data = vec![0; expected.len()];
-        assert_eq!(store.read(file, 0, &mut data), Ok((data.len(), 2)));
+        assert_eq!(store.read(file, 0, &mut data), Ok((data.len(), version)));
         assert_eq!(data, expected);
     }
     let snap = v.snapshots().unwrap().next().unwrap();

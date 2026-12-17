@@ -1,5 +1,8 @@
 //! End-to-end real swtpm fixture, never touches host /dev/tpm0. The only
 //! disposable secret passed via this fixture belongs to a new test image.
+#[path = "tpm_remount.rs"]
+mod remount;
+
 use super::*;
 use std::{fs, thread};
 

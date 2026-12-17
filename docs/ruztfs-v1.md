@@ -125,3 +125,35 @@ The combined fixture additionally needs the host `strip` command to remove
 debug symbols from private copies of its BIOS boot payload. All loaded
 instructions and data remain in the archive measured by the guest. The
 trusted PCR policy is then enrolled against that exact archive.
+
+### Controlled live recovery after an uncertain acknowledgement
+
+The measured TPM test also exercises explicit same-boot reauthentication after
+filesrv exits between a **successful TPM publish/readback** and its application
+reply. This is the complementary failure to the earlier pre-publication cut:
+the client did not get an acknowledgement, but the new version is durable.
+
+The supervisor waits for the first filesystem process to be reaped, revokes
+its issued object/edit rights, then resets the block endpoints only after
+the previous driver's device/DMA lifetime has ended. It retires and reaps the
+old anchor broker and revokes its TPM locality descendants before starting a
+fresh unlock worker on the same measured boot. The old one-shot master had
+already been wiped from its custody frame, and the previous filesrv instance
+is dead. The fixture asserts two independent unlock processes and a single
+kernel boot. It uses its known test passphrase again: no key-caching or
+transparent operator-free reopen exists in the ordinary configuration.
+Outside the fixture, a new explicitly authorized unlock (normally reentering
+the passphrase, or deliberately using the recovery credential) would be
+required before issuing new filesystem authority. If reauthentication, reaping
+or publication state cannot be verified, storage stays unavailable. It never
+switches to plaintext, and it never blindly repeats a prior edit.
+
+On fresh grants the fixture checks that the old capability is invalid and
+reads back exact version 3 and all 4100 bytes under the live TPM commitment.
+Only then does it issue a different edit at that known version. The host
+reads back the exact TPM sequence and resulting version 4, with the original
+file identity and retained snapshot intact.
+
+```sh
+cargo test --locked -p boot-x86_64 --test boot_test tpm_volume::remount::test_tpm_remount_reauthenticates_and_reads_back_ambiguous_success -- --ignored --exact
+```

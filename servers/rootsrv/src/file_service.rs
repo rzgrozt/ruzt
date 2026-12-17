@@ -105,9 +105,14 @@ pub(super) struct BrokeredSession {
 
 #[cfg(feature = "brokered-volume")]
 pub(super) fn start_brokered(session: BrokeredSession) -> Result<(), ErrorCode> {
+    initialize()?;
+    bind_brokered(session)
+}
+
+#[cfg(feature = "brokered-volume")]
+fn bind_brokered(session: BrokeredSession) -> Result<(), ErrorCode> {
     const READY_SLOT: u8 = 28;
     const BIND: u64 = 0x525a_5442_4e44;
-    initialize()?;
     let ready = slot(READY_SLOT);
     ruzt_ipc::retype(ROOTSRV_UNTYPED, ready, RetypeKind::Endpoint)?;
     let launch = (|| {
@@ -198,6 +203,26 @@ fn spawn() -> Result<(), ErrorCode> {
 #[cfg(feature = "dev-volume")]
 pub(super) fn status_slot() -> u64 {
     slot(STATUS)
+}
+
+// Reauthentication is intentionally external. This only fences the retired
+// filesrv and resets storage transport; never cache its key or replay an edit.
+#[cfg(feature = "qemu-sealed-broker-remount-test")]
+pub(super) struct RetiredBrokeredMount(());
+
+#[cfg(feature = "qemu-sealed-broker-remount-test")]
+pub(super) fn retire_brokered_for_controlled_reopen() -> Result<RetiredBrokeredMount, ErrorCode> {
+    retire_after_exit()?;
+    super::block_service::reset_for_remount()?;
+    Ok(RetiredBrokeredMount(()))
+}
+
+#[cfg(feature = "qemu-sealed-broker-remount-test")]
+impl RetiredBrokeredMount {
+    pub(super) fn reopen(self, session: BrokeredSession) -> Result<(), ErrorCode> {
+        spawn()?;
+        bind_brokered(session)
+    }
 }
 
 /// Called only after the main wait set observes PROCESS_EXITED. All old
@@ -930,7 +955,11 @@ pub(super) fn verify_sealed_volume() -> Result<(), ErrorCode> {
             Status::Ok
         );
         let mut arm = Request::new(Op::Info).message();
-        arm.label = ruzt_fs_protocol::TEST_CUT_BEFORE_ANCHOR;
+        arm.label = if cfg!(feature = "qemu-sealed-broker-remount-test") {
+            ruzt_fs_protocol::TEST_CUT_AFTER_ANCHOR
+        } else {
+            ruzt_fs_protocol::TEST_CUT_BEFORE_ANCHOR
+        };
         assert_eq!(
             client().exchange(slot(REQUEST), arm, None)?.response.status,
             Status::Ok
@@ -939,7 +968,20 @@ pub(super) fn verify_sealed_volume() -> Result<(), ErrorCode> {
             .call(slot(EDIT), Request::new(Op::Commit), b"", None)
             .is_err());
         let status = ruzt_ipc::wait_process(slot(STATUS))?;
-        assert_eq!((status.kind, status.code), (ruzt_abi::PROCESS_EXITED, 37));
+        let reason = if cfg!(feature = "qemu-sealed-broker-remount-test") {
+            38
+        } else {
+            37
+        };
+        assert_eq!(
+            (status.kind, status.code),
+            (ruzt_abi::PROCESS_EXITED, reason)
+        );
+        #[cfg(feature = "qemu-sealed-broker-remount-test")]
+        super::write_line(
+            "rootsrv: client saw no success after the TPM durably committed the edit",
+        );
+        #[cfg(not(feature = "qemu-sealed-broker-remount-test"))]
         super::write_line(
             "rootsrv: no success for sealed commit whose external root was not published",
         );
@@ -998,5 +1040,97 @@ pub(super) fn verify_sealed_volume() -> Result<(), ErrorCode> {
         assert_ne!(u64::from_le_bytes(gen), 0);
         super::write_line("rootsrv: fresh guest reopened encrypted document hierarchy, versions and retained generation");
     }
+    Ok(())
+}
+
+#[cfg(feature = "qemu-sealed-broker-remount-test")]
+pub(super) fn verify_reopened_brokered() -> Result<(), ErrorCode> {
+    const PROJECT: u8 = 12;
+    const MEMO: u8 = 13;
+    const EDIT: u8 = 15;
+    assert_eq!(
+        ruzt_ipc::send_until(slot(MEMO), &IpcMessage::default(), 0),
+        Err(ErrorCode::InvalidCap)
+    );
+    let project = b"Private project";
+    let memo = b"private-memo.md";
+    assert_eq!(
+        client()
+            .call(
+                slot(ROOT),
+                named(Op::Lookup, project),
+                project,
+                Some(slot(PROJECT))
+            )?
+            .response
+            .info
+            .unwrap()
+            .id
+            .0,
+        2
+    );
+    let reopened = client()
+        .call(
+            slot(PROJECT),
+            named(Op::Lookup, memo),
+            memo,
+            Some(slot(MEMO)),
+        )?
+        .response
+        .info
+        .unwrap();
+    assert_eq!(
+        (reopened.id.0, reopened.version, reopened.bytes),
+        (3, 3, 4100)
+    );
+    let mut read = Request::new(Op::Read);
+    read.count = 4096;
+    let mut decoded = [0; 4096];
+    assert_eq!(
+        client().call(slot(MEMO), read, b"", None)?.response.count,
+        4096
+    );
+    client().read_buffer(&mut decoded)?;
+    assert_eq!(&decoded[..4], b"lose");
+    assert_eq!(&decoded[4..], &[0x59; 4092]);
+    read.value = 4096;
+    read.count = 4;
+    assert_eq!(
+        client().call(slot(MEMO), read, b"", None)?.response.count,
+        4
+    );
+    client().read_buffer(&mut decoded[..4])?;
+    assert_eq!(&decoded[..4], b"keep");
+    super::write_line(
+        "rootsrv: old grant refused; canonical TPM version 3 verified without replay or reboot",
+    );
+    let mut begin = Request::new(Op::Begin);
+    begin.expected_version = reopened.version;
+    assert_eq!(
+        client()
+            .call(slot(MEMO), begin, b"", Some(slot(EDIT)))?
+            .response
+            .status,
+        Status::Ok
+    );
+    let mut write = Request::new(Op::Write);
+    write.value = 4096;
+    write.count = 4;
+    assert_eq!(
+        client()
+            .call(slot(EDIT), write, b"live", None)?
+            .response
+            .status,
+        Status::Ok
+    );
+    let saved = client()
+        .call(slot(EDIT), Request::new(Op::Commit), b"", None)?
+        .response
+        .info
+        .unwrap();
+    assert_eq!((saved.id.0, saved.version, saved.bytes), (3, 4, 4100));
+    super::write_line(
+        "rootsrv: fresh authorization saved independent sealed version 4 in the same boot",
+    );
     Ok(())
 }

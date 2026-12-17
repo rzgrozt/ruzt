@@ -160,7 +160,7 @@ fn provision_custody() -> Result<[u8; 16], ErrorCode> {
     result
 }
 
-pub(super) fn start() -> Result<(), ErrorCode> {
+fn open_session() -> Result<super::file_service::BrokeredSession, ErrorCode> {
     ipc::create_cnode(ROOTSRV_UNTYPED, TABLE, 4)?;
     for endpoint in [REQUEST, REPLY] {
         ipc::retype(ROOTSRV_UNTYPED, slot(endpoint), RetypeKind::Endpoint)?;
@@ -218,12 +218,54 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     {
         return Err(ErrorCode::NotFound);
     }
-    super::file_service::start_brokered(super::file_service::BrokeredSession {
+    Ok(super::file_service::BrokeredSession {
         request: slot(REQUEST),
         reply: slot(REPLY),
         publish: slot(PUBLISH),
         custody: slot(CUSTODY),
-    })?;
+    })
+}
+
+pub(super) fn start() -> Result<(), ErrorCode> {
+    let first = open_session()?;
+    super::file_service::start_brokered(first)?;
     super::write_line("rootsrv: TPM-backed anchor authorized a fresh filesrv root");
-    super::file_service::verify_sealed_volume()
+    super::file_service::verify_sealed_volume()?;
+    #[cfg(feature = "qemu-sealed-broker-remount-test")]
+    {
+        // Exactly one explicit reauthentication in the fixture. Real mounts
+        // may not reuse the old master or copy it to a long-lived supervisor.
+        let retired = super::file_service::retire_brokered_for_controlled_reopen()?;
+        close_session()?;
+        super::write_line("rootsrv: retired sealed broker reaped; requiring fresh authorization");
+        let reopened = open_session()?;
+        retired.reopen(reopened)?;
+        super::file_service::verify_reopened_brokered()?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "qemu-sealed-broker-remount-test")]
+fn close_session() -> Result<(), ErrorCode> {
+    // Withdraw the old single-writer channels first, including any queued
+    // reply. If reaping times out, never recycle the TPM locality or custody.
+    for endpoint in [REQUEST, REPLY] {
+        ipc::revoke(slot(endpoint))?;
+        ipc::delete(slot(endpoint))?;
+    }
+    let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(7_000_000_000);
+    let event = ipc::wait_any_until(&[slot(STATUS)], deadline)?;
+    if event.kind != ruzt_abi::WAIT_PROCESS_EXITED {
+        return Err(ErrorCode::BadMessage);
+    }
+    ipc::wait_process(slot(STATUS))?;
+    ipc::revoke(TPM_LOCALITY)?;
+    ipc::revoke(slot(MEM))?;
+    for entry in 2..16 {
+        match ipc::delete(slot(entry)) {
+            Ok(()) | Err(ErrorCode::InvalidCap) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    ipc::delete(TABLE)
 }

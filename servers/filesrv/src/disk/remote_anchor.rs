@@ -4,6 +4,10 @@ use ruzt_abi::{trust, ErrorCode, IpcMessage, WAIT_MESSAGE};
 use ruzt_seal::VolumeId;
 use ruzt_volume::sealed::{Anchor, Commitment};
 
+#[cfg(feature = "qemu-sealed-broker-remount-test")]
+pub(crate) static CUT_AFTER_ANCHOR: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
 const REQUEST: u64 = 10;
 const REPLY: u64 = 11;
 const FRAME: u64 = 12;
@@ -117,6 +121,13 @@ impl Anchor for RemoteAnchor {
         if self.load()? != Some(next) {
             self.poisoned = true;
             return Err(BrokerError::Uncertain);
+        }
+        #[cfg(feature = "qemu-sealed-broker-remount-test")]
+        if CUT_AFTER_ANCHOR.swap(false, core::sync::atomic::Ordering::Relaxed) {
+            ruzt_runtime::debug_print(format_args!(
+                "filesrv: TPM-backed replacement durable before client ACK; exiting the old session\n"
+            ));
+            ruzt_runtime::syscall::exit(38);
         }
         Ok(())
     }

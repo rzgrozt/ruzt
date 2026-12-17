@@ -93,6 +93,14 @@ fn main() -> ! {
             }
             continue;
         }
+        #[cfg(feature = "qemu-sealed-broker-remount-test")]
+        if message.sender_badge == 0 && message.label == ruzt_fs_protocol::TEST_CUT_AFTER_ANCHOR {
+            disk::CUT_AFTER_ANCHOR.store(true, core::sync::atomic::Ordering::Relaxed);
+            discard(FRAME);
+            let _ = reply(Response::status(Status::Ok), None);
+            discard(REPLY);
+            continue;
+        }
         #[cfg(feature = "qemu-sealed-volume-test")]
         if message.sender_badge == 0 && message.label == ruzt_fs_protocol::TEST_CUT_BEFORE_ANCHOR {
             disk::CUT_SEALED_BARRIERS.store(2, core::sync::atomic::Ordering::Relaxed);

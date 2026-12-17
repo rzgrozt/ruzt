@@ -481,6 +481,7 @@ enum Services {
     SealedNormalVolumeConsole,
     TpmSealedVolumeConsole,
     TpmUnsealVolumeConsole,
+    TpmRemountVolumeConsole,
     MountedVolume,
 }
 
@@ -1159,10 +1160,10 @@ fn build_firmware_image(
         if matches!(services, Services::FilesystemConsole) {
             programs.push("fsprobe");
         }
-        if matches!(services, Services::TpmSealedVolumeConsole | Services::TpmUnsealVolumeConsole) {
+        if matches!(services, Services::TpmSealedVolumeConsole | Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole) {
             programs.push("trustd");
         }
-        if matches!(services, Services::TpmUnsealVolumeConsole) {
+        if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole) {
             programs.push("unlockd");
         }
         let mut build = Command::new(env!("CARGO"));
@@ -1202,6 +1203,9 @@ fn build_firmware_image(
                 "--features",
                 "rootsrv/qemu-remount-test,filesrv/qemu-remount-test",
             ]),
+            Services::TpmRemountVolumeConsole => build
+                .env("RUZT_QEMU_TPM_UNLOCK_HEADER", std::fs::read_to_string(temp.join("fixture-header.hex")).expect("public envelope, no key bytes"))
+                .args(["-p","trustd","-p","unlockd","--features", "rootsrv/qemu-sealed-broker-remount-test,filesrv/qemu-sealed-broker-remount-test,trustd/fixture-pcr9,unlockd/fixture-pcr9"]),
             Services::TpmUnsealVolumeConsole => build
                 .env("RUZT_QEMU_TPM_UNLOCK_HEADER", std::fs::read_to_string(temp.join("fixture-header.hex")).expect("public envelope, no key bytes"))
                 .args(["-p","trustd","-p","unlockd","--features", "rootsrv/qemu-sealed-tpm-unlock-test,filesrv/qemu-sealed-brokered-test,trustd/fixture-pcr9,unlockd/fixture-pcr9"]),
@@ -1249,7 +1253,7 @@ fn build_firmware_image(
     assert!(status.success(), "Kernel build failed: {status}");
 
     let disk_image = temp.join("ruzt-test.img");
-    let kernel = if matches!(services, Services::TpmUnsealVolumeConsole) {
+    let kernel = if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole) {
         // The combined debug ELF archive is large enough to stop SeaBIOS
         // before serial. Strip only private fixture copies; the measured
         // boot still covers every loaded instruction and all runtime bytes.
