@@ -1,4 +1,4 @@
-//! Supervisor for the volatile native filesystem. Persistent mounting follows.
+//! Supervises the volatile filesystem or an explicitly enabled native development volume.
 
 use ruzt_abi::{
     cptr_path, CapRights, CapTransferSlot, ErrorCode, IpcMessage, RetypeKind,
@@ -35,10 +35,15 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(REPLY), RetypeKind::Endpoint)?;
     ruzt_ipc::retype(ROOTSRV_UNTYPED, slot(FRAME), RetypeKind::Frame)?;
     spawn()?;
+    #[cfg(feature = "dev-volume")]
+    super::block_service::delegate(slot(REQUEST))?;
     let root = client().call(slot(REQUEST), Request::new(Op::Root), b"", Some(slot(ROOT)))?;
     assert_eq!(root.response.status, Status::Ok);
     #[cfg(feature = "qemu-fs-test")]
     verify()?;
+    #[cfg(feature = "dev-volume")]
+    super::write_line("rootsrv: supervised native development volume ready");
+    #[cfg(not(feature = "dev-volume"))]
     super::write_line("rootsrv: supervised volatile native filesystem ready");
     Ok(())
 }

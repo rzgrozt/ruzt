@@ -424,6 +424,7 @@ enum Services {
     ExitingConsole,
     BlockConsole,
     FilesystemConsole,
+    MountedVolume,
 }
 
 #[test]
@@ -718,6 +719,10 @@ fn build_firmware_image(
                 "--features",
                 "rootsrv/qemu-block-test,virtioblkd/qemu-restart-test",
             ]),
+            Services::MountedVolume => build.args([
+                "--features",
+                "rootsrv/dev-volume,filesrv/dev-volume",
+            ]),
             Services::FilesystemConsole => build.args([
                 "-p",
                 "fsprobe",
@@ -891,4 +896,48 @@ fn assert_markers(serial: &str, markers: &[&str]) {
             "Missing or out-of-order serial marker {marker:?}:\n{serial}"
         );
     }
+}
+
+#[test]
+fn test_native_volume_mount_without_test_rpc_leaves_image_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let boot = build_image(temp.path(), "qemu-rootsrv-test", Services::MountedVolume);
+    let path = temp.path().join("normal-volume.img");
+    ruzt_image::create(&path, 2).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let drive = format!(
+        "if=none,id=native,format=raw,cache=writeback,file={}",
+        path.display()
+    );
+    let devices = [
+        "-machine",
+        "q35",
+        "-cpu",
+        "max",
+        "-device",
+        "intel-iommu,caching-mode=on,intremap=on",
+        "-drive",
+        &drive,
+        "-device",
+        "virtio-blk-pci,drive=native,addr=5,disable-legacy=on,iommu_platform=on",
+    ];
+    let serial_path = temp.path().join("normal-volume.log");
+    {
+        let mut guest = start_guest_with_devices(&boot, &serial_path, &devices);
+        let serial = wait_for_serial(
+            &mut guest.child,
+            &serial_path,
+            "rootsrv: supervised native development volume ready",
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        assert_markers(
+            &serial,
+            &[
+                "rootsrv: isolated VirtIO block service ready",
+                "filesrv: mounted unencrypted RuztFS v0 development volume",
+                "rootsrv: supervised native development volume ready",
+            ],
+        );
+    }
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }

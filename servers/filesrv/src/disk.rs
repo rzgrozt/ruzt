@@ -1,0 +1,84 @@
+//! Development-only mount of a host-created RuztFS v0 volume. No formatting
+//! path is available in the guest. The supervisor delegates one block session.
+use ruzt_abi::{block, ErrorCode, IpcMessage, WAIT_MESSAGE};
+use ruzt_fs::MemoryStore;
+use ruzt_volume::{Block, Device, Volume};
+
+const SEND: u64 = 7;
+const RECV: u64 = 8;
+const FRAME: u64 = 9;
+pub struct Disk(u64);
+fn exchange(request: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
+    let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(1_000_000_000);
+    ruzt_ipc::send_until(SEND, request, deadline)?;
+    let event = ruzt_ipc::wait_any_until(&[RECV], deadline)?;
+    if event.kind != WAIT_MESSAGE {
+        return Err(ErrorCode::NotFound);
+    }
+    Ok(event.message)
+}
+
+fn operation(operation: u64, index: u64) -> Result<(), ErrorCode> {
+    let request = block::Request {
+        operation,
+        sector: index.checked_mul(8).ok_or(ErrorCode::BadMessage)?,
+        sectors: if operation == block::FLUSH { 0 } else { 8 },
+    };
+    if exchange(&request.message())? != block::response(block::OK) {
+        return Err(ErrorCode::BadMessage);
+    }
+    Ok(())
+}
+impl Device for Disk {
+    type Error = ErrorCode;
+    fn blocks(&self) -> u64 {
+        self.0
+    }
+    fn read(&mut self, index: u64, out: &mut Block) -> Result<(), ErrorCode> {
+        operation(block::READ, index)?;
+        ruzt_ipc::read_frame(FRAME, 0, out)
+    }
+    fn write(&mut self, index: u64, data: &Block) -> Result<(), ErrorCode> {
+        ruzt_ipc::write_frame(FRAME, 0, data)?;
+        operation(block::WRITE, index)
+    }
+    fn flush(&mut self) -> Result<(), ErrorCode> {
+        operation(block::FLUSH, 0)?;
+        Ok(())
+    }
+}
+
+pub struct Mounted(pub Volume<Disk>);
+impl Mounted {
+    pub fn open() -> Self {
+        let mut grant = IpcMessage::default();
+        ruzt_ipc::recv_with_caps(super::REQUEST, &mut grant, SEND, 3)
+            .expect("receive block session");
+        assert_eq!((grant.sender_badge, grant.cap_count), (0, 3));
+        let geometry = exchange(&IpcMessage {
+            label: block::GEOMETRY,
+            ..IpcMessage::default()
+        })
+        .expect("block geometry");
+        let sectors = u64::from_le_bytes(geometry.data[..8].try_into().unwrap());
+        assert_eq!(geometry, block::geometry(sectors, false, true));
+        assert_eq!(sectors % 8, 0);
+        let volume =
+            Volume::mount(Disk(sectors / 8)).expect("mount preformatted development volume");
+        ruzt_runtime::debug_print(format_args!(
+            "filesrv: mounted unencrypted RuztFS v0 development volume\n"
+        ));
+        Self(volume)
+    }
+}
+impl core::ops::Deref for Mounted {
+    type Target = MemoryStore;
+    fn deref(&self) -> &MemoryStore {
+        self.0.store().expect("live mount")
+    }
+}
+impl core::ops::DerefMut for Mounted {
+    fn deref_mut(&mut self) -> &mut MemoryStore {
+        self.0.store_mut().expect("live mount")
+    }
+}

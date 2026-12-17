@@ -5,6 +5,7 @@ edition = "2021"
 
 [features]
 qemu-test = []
+dev-volume = ["dep:ruzt-volume"]
 
 [dependencies]
 ruzt-abi = { path = "../../crates/ruzt-abi" }
@@ -12,3 +13,4 @@ ruzt-ipc = { path = "../../crates/ruzt-ipc" }
 ruzt-runtime = { path = "../../crates/ruzt-runtime" }
 ruzt-fs = { path = "../../crates/ruzt-fs" }
 ruzt-fs-protocol = { path = "../../crates/ruzt-fs-protocol" }
+ruzt-volume = { path = "../../crates/ruzt-volume", optional = true }

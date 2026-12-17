@@ -67,6 +67,7 @@ dependencies = [
  "bootloader",
  "bootloader-boot-config",
  "libc",
+ "ruzt-image",
  "tempfile",
 ]
 
@@ -221,6 +222,7 @@ dependencies = [
  "ruzt-fs-protocol",
  "ruzt-ipc",
  "ruzt-runtime",
+ "ruzt-volume",
 ]
 
 [[package]]
