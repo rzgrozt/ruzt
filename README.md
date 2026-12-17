@@ -80,7 +80,7 @@ The block supervisor replaces a failed service and retries a read once. Interrup
 
 `ruzt-fs` provides the native filesystem operation core and a volatile memory backend. A folder handle scopes lookup and enumeration. File handles preserve identity through rename, and access can be reduced to read-only or write-only. An edit starts against an expected file version and publishes its changes atomically on commit. Conflicting edits return an error. Configurable limits bound objects, edits, file sizes and retained buffer capacities, with fallible allocation. A separate [opt-in RuztFS v0 development volume](docs/ruztfs-v0.md) persists these operations using copy-on-write checkpoints and bounded supervisor-managed snapshots. This format is unencrypted; the default boot remains volatile.
 
-`filesrv` runs this backend in its own address space. Clients use a granted endpoint for each folder, file or pending edit. The kernel authenticates its badge and copies up to 4 KiB through a client frame. Unanswered replies expire after 100 ms. Pending edits expire after 30 seconds of inactivity. If an RPC times out, check the current version or folder contents before retrying a change. **Restarting this service discards all documents.**
+`filesrv` runs this backend in its own address space. Clients use a granted endpoint for each folder, file or pending edit. The kernel authenticates its badge and copies up to 4 KiB through a client frame. Unanswered replies expire after 100 ms. Pending edits expire after 30 seconds of inactivity. If an RPC times out, check the current version or folder contents before retrying a change. **Restarting the default volatile instance discards its documents.** The opt-in [encrypted volume](docs/ruztfs-v1.md) has separate guest acceptance tests and is not mounted by default.
 
 ## Repository layout
 
@@ -106,7 +106,8 @@ The block supervisor replaces a failed service and retries a read once. Interrup
 
 Run `tools/verify-x86-kernel.sh` for the supported x86-64 host, bare-metal build,
 and local QEMU matrix. Use `--cet` separately on a KVM host that exposes both
-required CPU features. See [kernel verification](docs/x86-kernel-verification.md)
+required CPU features, or `--tpm` with swtpm and tpm2-tools for opt-in measured
+storage and trust tests. See [kernel verification](docs/x86-kernel-verification.md)
 for scope and interpretation.
 
 From the repository root, run the host tests for the ABI, capability types, x86_64 HAL, and kernel.
@@ -127,7 +128,7 @@ On a Linux host with KVM and both CET features exposed to guests, run the hardwa
 cargo test --locked -p boot-x86_64 --test boot_test -- test_cet_under_kvm --ignored
 ```
 
-Each test builds a BIOS image in a fresh temporary directory. The kernel-only test checks breakpoint recovery, scheduling, and blocking IPC. The ring-3 test packages both services in a ustar archive and checks a console write from shared memory, notification transfer, rights attenuation, and removal of the console mapping on revocation. It then injects Space with the QEMU monitor and verifies the tile's color change in screenshots.
+The firmware tests build a disposable BIOS or UEFI image, as appropriate. The kernel-only test checks breakpoint recovery, scheduling, and blocking IPC. The ring-3 test packages both services in a ustar archive and checks a console write from shared memory, notification transfer, rights attenuation, and removal of the console mapping on revocation. It then injects Space with the QEMU monitor and verifies the tile's color change in screenshots.
 
 A separate guest keeps the console service CPU-bound after its first reply. It verifies that timer preemption still lets `rootsrv` handle keyboard input.
 
@@ -205,6 +206,6 @@ cargo run --locked -p boot-x86_64 -- --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr
 
 ## Design
 
-The current [storage and Rust driver milestone](docs/pre-desktop.md) records the accepted pre-desktop direction and its completion criteria.
+The [kernel readiness gates](docs/kernel-readiness.md) define the checks before a desktop. The [storage and Rust driver milestone](docs/pre-desktop.md) records the accepted direction and earlier evidence.
 
 Read [Project Philosophy](PHILOSOPHY.md) for the project's principles and the [Technical Design Report](Ruzt_Technical_Design_Report.md) for the architecture, roadmap, and proposed licensing model.

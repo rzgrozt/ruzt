@@ -1,6 +1,6 @@
 # Storage and Rust drivers before Zephyr
 
-This milestone prepares x86-64 QEMU for persistent native applications. It follows Technical Design Report sections 9, 10, 17, 26 and 28. Each implementation step is committed and pushed after its checks pass. Progress estimates refer to this milestone.
+This milestone prepares x86-64 QEMU for persistent native applications. It follows Technical Design Report sections 9, 10, 17, 26 and 28. See [kernel readiness](kernel-readiness.md) for the current acceptance gates and [local verification](x86-kernel-verification.md) for the test matrix.
 
 ## Accepted direction
 
@@ -10,7 +10,10 @@ This milestone prepares x86-64 QEMU for persistent native applications. It follo
 - Application data remains user-controlled. The POSIX compatibility layer translates path-based operations into native services.
 - Physical-machine bring-up and Zephyr development follow this milestone.
 
-## Implementation sequence and evidence
+## Historical x86-64 foundation checkpoints
+
+The numbers below describe the specific earlier checkpoints, not the current
+complete verification matrix.
 
 The capability metadata foundation is implemented in commit `406cbaa`. All 91 host tests and nine default QEMU fixtures passed. Independent source review found no concrete defects. The two optional CET fixtures were excluded by the default test selection.
 
@@ -34,12 +37,22 @@ The unprivileged QEMU client receives only a Documents folder, memory and a comp
 
 The [RuztFS v0 development volume](ruztfs-v0.md) adds copy-on-write commits, supervisor-only snapshot retention/release, read-only host inspection, fault-injected recovery, and optional native persistent mounting. This closes the plaintext durability proof, not encrypted user-data acceptance. The normal configuration remains volatile.
 
-1. Bound kernel capability metadata and make allocation fallible. Exercise minting, IPC batch rollback, deletion, revocation and independent-process access at the limit. Run host and QEMU regressions.
-2. Extend boot program registration, device discovery and driver supervision for independent service executables. Drivers receive only the PCI, IRQ, DMA and endpoint authorities they require. Validate replacement of a failed driver and rejection of obsolete service handles.
-3. Implement Rust VirtIO block I/O and the block service interface, including device geometry, request bounds, completion errors and durable flush. Exercise a disposable data disk across guest reboots. Keep DMA buffers alive through completion and reset.
-4. Implement the native filesystem service and RuztFS. Begin with an in-memory service exercising the same native operations, then a versioned disk format and transactional allocation. Add snapshots, bounded reclamation, integrity checks, encryption and key recovery. Provide host-side image creation and read-only inspection tools.
-5. Implement keyboard and pointer services plus Rust VirtIO GPU display output. Verify input events, buffer ownership, presentation and service recovery through real QEMU devices.
-6. Run the final repository security scan, record remaining findings and verify the acceptance conditions below.
+## Current boundaries
+
+- Ordinary x86-64 QEMU boots can launch isolated VirtIO GPU, keyboard and
+  pointer services with VT-d and fall back to legacy input and the firmware
+  framebuffer. This is software scanout, not a desktop or an accelerated
+  rendering stack. See [display](virtio-gpu.md) and [input](native-input.md).
+- Native [RuztFS v1](ruztfs-v1.md) guest tests cover measured TPM-backed
+  unlock, encrypted commit and reboot, and refusal of a complete older disk.
+  These are disposable BIOS PCR9 fixtures. The separate
+  [authenticated UEFI fixture](authenticated-uefi.md) checks firmware and
+  capsule authentication, but does not by itself prove encrypted mounting.
+  The default boot is volatile; there is no general-purpose secure installer.
+- The [AArch64 backend](aarch64.md) has real QEMU kernel and EL0 evidence and
+  feature-specific limitations. It is not a port of the complete x86 runtime.
+- Physical-device validation, full native desktop development, accelerated
+  rendering, and broader firmware/device support are separate scopes.
 
 ## Durability and isolation requirements
 
