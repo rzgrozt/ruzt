@@ -754,7 +754,7 @@ fn test_normal_input_routes_native_devices_and_preserves_ps2_fallback() {
         wait_for_serial(
             &mut guest.child,
             &serial,
-            "rootsrv thread waiting for keyboard IRQ",
+            "rootsrv: press Space to test keyboard input",
             Instant::now() + BOOT_TIMEOUT,
         );
         monitor(&mut guest.child, "sendkey spc");
