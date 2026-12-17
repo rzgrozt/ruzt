@@ -87,16 +87,8 @@ fn test_double_fault_uses_an_emergency_stack_even_with_serial_locked() {
     );
 }
 
-#[test]
-fn test_uefi_boots_user_services_with_a_randomized_kernel() {
-    let temp = tempfile::tempdir().expect("create UEFI test directory");
-    let disk = build_firmware_image(
-        temp.path(),
-        "qemu-rootsrv-test,qemu-kaslr-test,qemu-smp-test",
-        Services::PciInterruptConsole,
-        true,
-    );
-    let (code, vars) = [
+fn ovmf_firmware() -> (&'static Path, &'static Path) {
+    [
         (
             "/usr/share/OVMF/OVMF_CODE_4M.fd",
             "/usr/share/OVMF/OVMF_VARS_4M.fd",
@@ -109,7 +101,19 @@ fn test_uefi_boots_user_services_with_a_randomized_kernel() {
     .into_iter()
     .map(|(code, vars)| (Path::new(code), Path::new(vars)))
     .find(|(code, vars)| code.is_file() && vars.is_file())
-    .expect("install the OVMF code and variables template");
+    .expect("install the OVMF code and variables template")
+}
+
+#[test]
+fn test_uefi_boots_user_services_with_a_randomized_kernel() {
+    let temp = tempfile::tempdir().expect("create UEFI test directory");
+    let disk = build_firmware_image(
+        temp.path(),
+        "qemu-rootsrv-test,qemu-kaslr-test,qemu-smp-test",
+        Services::PciInterruptConsole,
+        true,
+    );
+    let (code, vars) = ovmf_firmware();
     let mut addresses = [0; 2];
     for (index, address) in addresses.iter_mut().enumerate() {
         let serial_path = temp.path().join(format!("serial-{index}.log"));
@@ -439,14 +443,31 @@ enum Services {
 
 #[test]
 fn test_virtio_gpu_presents_after_service_replacement() {
+    verify_gpu_replacement(false);
+}
+
+#[test]
+fn test_uefi_virtio_gpu_presents_after_service_replacement() {
+    verify_gpu_replacement(true);
+}
+
+fn verify_gpu_replacement(uefi: bool) {
     let temp = tempfile::tempdir().unwrap();
-    let disk = build_image(temp.path(), "qemu-rootsrv-test", Services::GpuConsole);
+    let disk = build_firmware_image(temp.path(), "qemu-rootsrv-test", Services::GpuConsole, uefi);
     let serial_path = temp.path().join("serial.log");
-    let devices = [
+    let mut devices = vec![
         "-machine", "q35", "-cpu", "max", "-vga", "std",
         "-device", "intel-iommu,caching-mode=on,intremap=on",
         "-device", "virtio-gpu-pci,id=ruztgpu,addr=5,disable-legacy=on,iommu_platform=on,xres=640,yres=480",
     ];
+    let firmware = uefi.then(|| {
+        let (code, vars) = ovmf_firmware();
+        boot_x86_64::ovmf_drives(code, vars, &temp.path().join("vars.fd"))
+            .expect("copy GPU fixture OVMF variables")
+    });
+    if let Some(firmware) = &firmware {
+        devices.extend(firmware.iter().map(String::as_str));
+    }
     let mut guest = start_guest_with_devices(&disk, &serial_path, &devices);
     let mut check = |marker: &str, file: &str, color: [u8; 3], old_pixel: [u8; 3]| {
         wait_for_serial(
@@ -458,18 +479,15 @@ fn test_virtio_gpu_presents_after_service_replacement() {
         let picture = temp.path().join(file);
         monitor(
             &mut guest.child,
-            &format!("screendump {} ruztgpu 0", picture.display()),
+            &format!("screendump \"{}\" ruztgpu 0", picture.display()),
         );
         let deadline = Instant::now() + ACTION_TIMEOUT;
         loop {
             if let Ok(ppm) = std::fs::read(&picture) {
-                if let Some((width, pixels)) = ppm_pixels(&ppm) {
-                    assert_eq!(width, 640);
-                    assert_eq!(pixels.len(), 640 * 480 * 3);
-                    let probe =
-                        |x: usize, y: usize| &pixels[(y * width + x) * 3..(y * width + x) * 3 + 3];
-                    assert_eq!(probe(28, 38), color);
-                    assert_eq!(probe(10, 10), old_pixel);
+                if let Some(screenshot) = ppm::Screenshot::parse(&ppm) {
+                    assert_eq!(screenshot.dimensions(), (640, 480));
+                    assert!(screenshot.region_is(28, 38, 3, 3, color));
+                    assert!(screenshot.region_is(10, 10, 3, 3, old_pixel));
                     break;
                 }
             }
