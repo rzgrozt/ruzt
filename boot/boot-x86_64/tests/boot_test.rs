@@ -14,6 +14,10 @@ mod ppm;
 // Firmware boot under TCG is sensitive to several guests competing on a
 // small CI runner. Keep independent image builds parallel.
 static QEMU_SLOT: Mutex<()> = Mutex::new(());
+// When the local runner provides one fresh cache for the suite, serialize
+// build plus archive creation. The next feature build can replace the ELF
+// only after this guest's separate boot image already contains its bytes.
+static IMAGE_BUILD_SLOT: Mutex<()> = Mutex::new(());
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -790,7 +794,12 @@ fn build_firmware_image(
 ) -> PathBuf {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let kernel_dir = workspace.join("kernel/ruzt-kernel");
-    let build_dir = temp.join("target");
+    let shared = std::env::var_os("RUZT_QEMU_BUILD_CACHE").map(PathBuf::from);
+    let _build_slot = shared
+        .as_ref()
+        .map(|_| IMAGE_BUILD_SLOT.lock().unwrap_or_else(PoisonError::into_inner));
+    let build_dir = shared.unwrap_or_else(|| temp.join("target"));
+    assert!(build_dir.is_absolute(), "QEMU build cache must be absolute");
     let debug_dir = build_dir.join("x86_64-unknown-none/debug");
 
     let programs = match services {

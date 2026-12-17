@@ -13,11 +13,14 @@ if (( $# > 1 )); then
 fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 qemu_threads="${RUZT_QEMU_TEST_THREADS:-2}"
+cache="$(mktemp -d "${TMPDIR:-/tmp}/ruzt-kernel-checks.XXXXXX")"
+trap 'rm -rf -- "$cache"' EXIT
+export RUZT_QEMU_BUILD_CACHE="$cache"
 
 printf '\n== Host library tests ==\n'
 cargo test --locked --lib \
   -p ruzt-abi -p ruzt-cap -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel \
-  -p ruzt-virtio -p ruzt-fs -p ruzt-fs-protocol -p ruzt-volume
+  -p ruzt-virtio -p ruzt-fs -p ruzt-fs-protocol -p ruzt-volume -p ruzt-seal
 
 printf '\n== Image tooling tests ==\n'
 cargo test --locked -p ruzt-image
