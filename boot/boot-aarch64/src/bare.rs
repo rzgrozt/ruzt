@@ -1,5 +1,5 @@
 //! Minimal EL1 state and identity mappings for the QEMU virt bootstrap only.
-use crate::boot_image::{InitialImage, Page, APP_MIN, STACK};
+use crate::boot_image::{InitialImage, Page, APP_MIN, STACK, STACK_PHYS_OFFSET, TASK_PHYS};
 use core::{
     arch::{asm, global_asm},
     fmt::{self, Write},
@@ -23,12 +23,33 @@ const UXN: u64 = 1 << 54;
 
 #[repr(C, align(4096))]
 struct Table([u64; PAGE / size_of::<u64>()]);
-static mut L1: Table = Table([0; 512]);
+struct Root {
+    l1: Table,
+    l2_ram: Table,
+    l3_image: Table,
+}
+impl Root {
+    const fn zero() -> Self {
+        Self {
+            l1: Table([0; 512]),
+            l2_ram: Table([0; 512]),
+            l3_image: Table([0; 512]),
+        }
+    }
+}
+static mut SUPERVISOR: Root = Root::zero();
+static mut FIRST_TASK: Root = Root::zero();
+static mut SECOND_TASK: Root = Root::zero();
+fn roots() -> [*mut Root; 3] {
+    [
+        &raw mut SUPERVISOR,
+        &raw mut FIRST_TASK,
+        &raw mut SECOND_TASK,
+    ]
+}
 static mut L2_DEVICE: Table = Table([0; 512]);
-static mut L2_RAM: Table = Table([0; 512]);
 static mut L3_UART: Table = Table([0; 512]);
 static mut L3_GIC: Table = Table([0; 512]);
-static mut L3_IMAGE: Table = Table([0; 512]);
 
 unsafe extern "C" {
     static __text_start: u8;
@@ -77,13 +98,7 @@ fn enable_identity_map(platform: &crate::fdt::Platform, image: &InitialImage) {
     let end = (&raw const __image_end).addr();
     assert!(RAM <= text && text < ro && ro <= rw && rw < end && end <= APP_MIN);
     const { assert!(STACK.end <= RAM + 0x20_0000) };
-    let (l1, l2_device, l2_ram, l3_uart, l3_image) = (
-        &raw mut L1,
-        &raw mut L2_DEVICE,
-        &raw mut L2_RAM,
-        &raw mut L3_UART,
-        &raw mut L3_IMAGE,
-    );
+    let (l2_device, l3_uart) = (&raw mut L2_DEVICE, &raw mut L3_UART);
     let gic_frames = crate::boot_irq::frames(platform);
     let gic_block = gic_frames[0] >> 21;
     // This bootstrap supports the QEMU virt distributor and redistributor
@@ -97,8 +112,6 @@ fn enable_identity_map(platform: &crate::fdt::Platform, image: &InitialImage) {
     // On this one CPU with interrupts masked, Rust has sole table ownership.
     // Linker-defined ranges bound every mapped image page to one L3 table.
     unsafe {
-        entry(l1, 0, l2_device.addr() as u64 | TABLE);
-        entry(l1, 1, l2_ram.addr() as u64 | TABLE);
         entry(l2_device, UART >> 21, l3_uart.addr() as u64 | TABLE);
         entry(l3_uart, 0, UART as u64 | TABLE | AF | PXN | UXN);
         entry(l2_device, gic_block, l3_gic.addr() as u64 | TABLE);
@@ -109,47 +122,66 @@ fn enable_identity_map(platform: &crate::fdt::Platform, image: &InitialImage) {
                 address as u64 | TABLE | AF | PXN | UXN,
             );
         }
-        entry(l2_ram, 0, l3_image.addr() as u64 | TABLE);
-        for page in (text..end).step_by(PAGE) {
-            let protection = if page < ro {
-                READ_ONLY | UXN
-            } else if page < rw {
-                READ_ONLY | PXN | UXN
-            } else {
-                PXN | UXN
-            };
+        for (index, root) in roots().into_iter().enumerate() {
+            let l1 = &raw mut (*root).l1;
+            let l2_ram = &raw mut (*root).l2_ram;
+            let l3_image = &raw mut (*root).l3_image;
+            entry(l1, 0, l2_device.addr() as u64 | TABLE);
+            entry(l1, 1, l2_ram.addr() as u64 | TABLE);
+            entry(l2_ram, 0, l3_image.addr() as u64 | TABLE);
+            for page in (text..end).step_by(PAGE) {
+                let protection = if page < ro {
+                    READ_ONLY | UXN
+                } else if page < rw {
+                    READ_ONLY | PXN | UXN
+                } else {
+                    PXN | UXN
+                };
+                entry(
+                    l3_image,
+                    (page - RAM) / PAGE,
+                    page as u64 | TABLE | AF | INNER_SHAREABLE | NORMAL_MEMORY | protection,
+                );
+            }
+            if index == 0 {
+                continue;
+            }
+            let base = TASK_PHYS[index - 1];
+            const NOT_GLOBAL: u64 = 1 << 11;
+            for (offset, kind) in image.pages.iter().enumerate() {
+                let address = APP_MIN + offset * PAGE;
+                let permissions = match kind {
+                    Page::Absent => continue,
+                    Page::ReadOnly => USER_ACCESS | READ_ONLY | UXN | PXN,
+                    Page::ReadWrite => USER_ACCESS | UXN | PXN,
+                    Page::Execute => USER_ACCESS | READ_ONLY | PXN,
+                };
+                entry(
+                    l3_image,
+                    (address - RAM) / PAGE,
+                    (base + offset * PAGE) as u64
+                        | TABLE
+                        | AF
+                        | INNER_SHAREABLE
+                        | NORMAL_MEMORY
+                        | NOT_GLOBAL
+                        | permissions,
+                );
+            }
             entry(
                 l3_image,
-                (page - RAM) / PAGE,
-                page as u64 | TABLE | AF | INNER_SHAREABLE | NORMAL_MEMORY | protection,
+                (STACK.start - RAM) / PAGE,
+                (base + STACK_PHYS_OFFSET) as u64
+                    | TABLE
+                    | AF
+                    | INNER_SHAREABLE
+                    | NORMAL_MEMORY
+                    | USER_ACCESS
+                    | NOT_GLOBAL
+                    | UXN
+                    | PXN,
             );
         }
-        for (index, kind) in image.pages.iter().enumerate() {
-            let address = APP_MIN + index * PAGE;
-            let permissions = match kind {
-                Page::Absent => continue,
-                Page::ReadOnly => USER_ACCESS | READ_ONLY | UXN | PXN,
-                Page::ReadWrite => USER_ACCESS | UXN | PXN,
-                Page::Execute => USER_ACCESS | READ_ONLY | PXN,
-            };
-            entry(
-                l3_image,
-                (address - RAM) / PAGE,
-                address as u64 | TABLE | AF | INNER_SHAREABLE | NORMAL_MEMORY | permissions,
-            );
-        }
-        entry(
-            l3_image,
-            (STACK.start - RAM) / PAGE,
-            STACK.start as u64
-                | TABLE
-                | AF
-                | INNER_SHAREABLE
-                | NORMAL_MEMORY
-                | USER_ACCESS
-                | UXN
-                | PXN,
-        );
 
         // MAIR[0]=Device-nGnRnE; MAIR[1]=normal write-back, RW allocate.
         // 4 GiB VA, 4 KiB granules, inner-shareable WB walks, TTBR1 disabled.
@@ -173,14 +205,14 @@ fn enable_identity_map(platform: &crate::fdt::Platform, image: &InitialImage) {
             "isb",
             mair = in(reg) 0xff00u64,
             tcr = in(reg) TCR,
-            table = in(reg) l1,
+            table = in(reg) &raw const SUPERVISOR.l1,
             sctlr = in(reg) SCTLR,
             options(nostack),
         );
     }
 }
 
-fn mapped<const WRITE: bool, const EL0: bool>(address: usize) -> bool {
+fn translate<const WRITE: bool, const EL0: bool>(address: usize) -> Option<u64> {
     let par: u64;
     // SAFETY: EL1 permits non-accessing stage-1 translation queries. No
     // guessed virtual address is dereferenced; a fault is only reported in PAR.
@@ -199,7 +231,33 @@ fn mapped<const WRITE: bool, const EL0: bool>(address: usize) -> bool {
                  addr = in(reg) address, par = out(reg) par, options(nostack));
         }
     }
-    par & 1 == 0
+    (par & 1 == 0).then_some(par & 0x0000_ffff_ffff_f000)
+}
+
+fn mapped<const WRITE: bool, const EL0: bool>(address: usize) -> bool {
+    translate::<WRITE, EL0>(address).is_some()
+}
+
+pub(super) fn select_task(index: Option<usize>, image: &InitialImage) {
+    let table = roots()[index.map_or(0, |id| id + 1)];
+    // SAFETY: All roots have identical supervisor code/stack mappings at EL1.
+    // There is only one CPU, and IRQs are masked across each handoff.
+    unsafe { ruzt_hal_aarch64::context::select_ttbr0((&raw const (*table).l1).addr() as u64) };
+    assert!(!mapped::<false, true>(UART));
+    if let Some(index) = index {
+        let physical = TASK_PHYS[index];
+        assert_eq!(
+            translate::<false, true>(image.entry),
+            Some((physical + (image.entry - APP_MIN) / PAGE * PAGE) as u64)
+        );
+        assert_eq!(
+            translate::<true, true>(STACK.start),
+            Some((physical + STACK_PHYS_OFFSET) as u64)
+        );
+        assert!(!mapped::<true, true>(image.entry));
+    } else {
+        assert!(!mapped::<false, true>(image.entry) && !mapped::<false, true>(STACK.start));
+    }
 }
 
 fn check_early_map(image: &InitialImage) {
@@ -212,8 +270,8 @@ fn check_early_map(image: &InitialImage) {
     assert!(!mapped::<false, true>(text) && !mapped::<false, true>(rw));
     assert!(!mapped::<false, true>(UART));
     assert!(!mapped::<false, false>(RAM) && !mapped::<false, false>(UART + PAGE));
-    assert!(mapped::<false, true>(image.entry) && !mapped::<true, true>(image.entry));
-    assert!(mapped::<true, true>(STACK.start) && !mapped::<false, true>(STACK.start - PAGE));
+    assert!(!mapped::<false, true>(image.entry) && !mapped::<false, true>(STACK.start));
+    assert!(!mapped::<false, true>(STACK.start - PAGE));
 }
 
 fn discover_platform() -> crate::fdt::Platform {

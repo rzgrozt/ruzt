@@ -17,11 +17,20 @@ mod native {
     #[unsafe(no_mangle)]
     #[unsafe(link_section = ".text.entry")]
     extern "C" fn _start(mode: u64, signal: u64, read_only: u64) -> ! {
-        if mode != 0 {
+        if mode == 1 {
             // SAFETY: This is the intentional ordinary synchronous
             // breakpoint used by the test's second EL0 launch.
             unsafe { asm!("brk #0x793", options(nomem, nostack)) };
             exit(1)
+        }
+        if mode == 2 {
+            // SAFETY: This BSS object belongs to the currently selected
+            // user image. The prior launch wrote its own slot number here.
+            let previous = unsafe { (&raw mut ZEROED).read_volatile() };
+            exit(u64::from(previous != signal))
+        }
+        if mode != 0 {
+            exit(9);
         }
         // SAFETY: The probe alone owns these writable ELF objects. Volatile
         // reads verify runtime file-backed data and zero-filled storage.
@@ -31,7 +40,7 @@ mod native {
             {
                 exit(2)
             }
-            (&raw mut ZEROED).write_volatile(1);
+            (&raw mut ZEROED).write_volatile(signal);
         }
         if call(
             SyscallNumber::Invoke as u64,
@@ -45,6 +54,12 @@ mod native {
             != ErrorCode::InvalidCap as u64
         {
             exit(4)
+        }
+        let peer = if signal == 1 { 3 } else { 1 };
+        if call(SyscallNumber::Invoke as u64, peer, CapOp::Signal as u64)
+            != ErrorCode::InvalidCap as u64
+        {
+            exit(10)
         }
         if call(SyscallNumber::Invoke as u64, signal, CapOp::Signal as u64) != ErrorCode::Ok as u64
         {

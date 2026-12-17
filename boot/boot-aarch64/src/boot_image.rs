@@ -18,6 +18,16 @@ pub(super) const APP_MAX: usize = 0x401f_0000;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub(super) const STACK: Range<usize> = 0x401f_1000..0x401f_2000;
 const PAGES: usize = (APP_MAX - APP_MIN) / PAGE;
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+pub(super) const TASK_PHYS: [usize; 2] = [0x4020_0000, 0x4022_0000];
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+pub(super) const STACK_PHYS_OFFSET: usize = APP_MAX - APP_MIN;
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+const _: () = assert!(
+    TASK_PHYS[0] >= STACK.end
+        && TASK_PHYS[0] + STACK_PHYS_OFFSET + PAGE <= TASK_PHYS[1]
+        && TASK_PHYS[1] + STACK_PHYS_OFFSET + PAGE <= STAGED_AT
+);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Page {
@@ -117,18 +127,25 @@ impl InitialImage {
         let result = Self::inspect(&elf)?;
         // This pass starts only after validating all page ownership and image
         // metadata. The single CPU owns the staged bytes and all target pages.
-        for segment in elf.load_segments(PAGE as u64, APP_MAX as u64) {
-            let segment = segment?;
-            // SAFETY: Validated segment mappings own separate bounded pages.
-            // Initialize the entire region before publishing it to EL0.
-            unsafe {
-                let target = segment.vaddr as *mut u8;
-                core::ptr::write_bytes(
-                    target,
-                    0,
-                    (segment.mem_size as usize).next_multiple_of(PAGE),
-                );
-                core::ptr::copy_nonoverlapping(segment.data.as_ptr(), target, segment.data.len());
+        for physical_base in TASK_PHYS {
+            for segment in elf.load_segments(PAGE as u64, APP_MAX as u64) {
+                let segment = segment?;
+                // SAFETY: The physical windows are in FDT RAM, disjoint from
+                // one another and the staged input. The validated image
+                // owns disjoint ranges relative to each physical base.
+                unsafe {
+                    let target = (physical_base + (segment.vaddr as usize - APP_MIN)) as *mut u8;
+                    core::ptr::write_bytes(
+                        target,
+                        0,
+                        (segment.mem_size as usize).next_multiple_of(PAGE),
+                    );
+                    core::ptr::copy_nonoverlapping(
+                        segment.data.as_ptr(),
+                        target,
+                        segment.data.len(),
+                    );
+                }
             }
         }
         Ok(result)

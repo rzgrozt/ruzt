@@ -86,6 +86,7 @@ fn boots_el1_and_loads_a_native_elf_in_el0() {
         "ruzt-aarch64: GICv3 delivered and rearmed the virtual timer twice",
         "ruzt-aarch64: two EL1 stacks resumed both continuations",
         "ruzt-aarch64: native ELF verified data, denied rights and returned through SVC",
+        "ruzt-aarch64: two TTBR0 roots kept same-VA pages and grants isolated",
         "ruzt-aarch64: native ELF synchronous fault contained in EL1",
         "ruzt-aarch64: bootstrap complete",
     ] {

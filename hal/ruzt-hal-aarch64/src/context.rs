@@ -63,3 +63,24 @@ pub unsafe fn init_stack(stack: &mut [u8], entry: fn() -> !) -> u64 {
     frame[1] = entry as usize as u64; // x30, paired with the initial x29.
     frame.as_ptr().addr() as u64
 }
+
+/// Select an EL1 stage-1 lower address-space root on the local CPU.
+///
+/// # Safety
+///
+/// `root` must identify a valid aligned physical translation table using
+/// the current TCR_EL1/MAIR_EL1 configuration and ASID zero. The caller must
+/// run at EL1 with interrupts masked. Both configurations must map the
+/// executing code, stack and live kernel references identically. This
+/// invalidates local translations only; it is not a remote shootdown.
+pub unsafe fn select_ttbr0(root: u64) {
+    debug_assert_eq!(root & 0xfff, 0);
+    // SAFETY: The caller guarantees the root handoff and continuity.
+    unsafe {
+        core::arch::asm!(
+            "dsb ishst", "msr ttbr0_el1, {root}", "isb",
+            "tlbi vmalle1", "dsb ish", "isb",
+            root = in(reg) root, options(nostack),
+        );
+    }
+}

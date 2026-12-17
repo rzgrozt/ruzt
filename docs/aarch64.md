@@ -15,10 +15,13 @@ translations. No in-use FDT data are needed after enabling translation.
 The assembly entry installs a private aligned stack and exception vectors,
 then enters freestanding Rust. Bootstrap translation maps only the text,
 read-only data, writable data/stack, one PL011 Device page, and three GICv3
-Device pages. The only EL0 mappings belong to the separately built
-`aarch64-probe` ELF: validated program pages and its writable, non-executable
-stack. A guard page is unmapped. Architectural translation queries check
-samples of those permissions without dereferencing invalid addresses. The guest prints
+Device pages. The supervisor root has no EL0 mappings. Two fixture roots
+map copies of the separately built `aarch64-probe` ELF at the same virtual
+addresses backed by distinct RAM frames, with independent writable,
+non-executable stacks and unmapped guards. The bootstrap masks IRQs while
+selecting TTBR0 and flushing local translations. Architectural translation
+queries check permissions and physical backing without dereferencing invalid
+addresses. The guest prints
 through PL011 after enabling translation, verifies a designated AArch64
 `BRK` resumes from its handler, and then receives two successive one-shot
 virtual timer IRQs through GICv3. The IRQ vector saves the interrupted integer
@@ -28,17 +31,19 @@ twice using the HAL's AAPCS64 soft-float switch, without a scheduler or address
 space change. The fixture packages a separate static ARM ELF in a reserved
 RAM window. The kernel checks the ELF64 machine, bounded/nonoverlapping
 segments, file-backed entry and W^X before copying it and zero-filling BSS.
-The user artifact verifies initialized and zeroed data, invokes its seeded
-notification's signal right, and observes denial for a read-only alias and an
-invalid slot. It uses the existing syscall numbers with `SVC #0` (`x8` number,
-`x0` result), verifies an unknown syscall returns `NotImplemented`, and
-returns to EL1 from both exit and a separate EL0 breakpoint.
+Each fixture verifies initialized and zeroed data, invokes a private
+notification's signal right, and observes denial for its read-only alias,
+an invalid slot, and the slot assigned to its peer. Switching between roots
+preserves each fixture's own write at the common virtual address. The
+fixtures use `SVC #0` (`x8` number, `x0` result), verify an unknown syscall
+returns `NotImplemented`, and return to EL1 from both exit and a separate EL0
+breakpoint.
 
-This uses one translation root plus a bounded initial-task image loader
-(no relocations, interpreter, TLS or general spawn). Asynchronous EL0
-interrupts and EL0 FP/SIMD are disabled. Concurrent EL0 scheduling,
-per-process address spaces, general capability IPC, and SPI routing
-are not implemented. PSCI powers off the guest cleanly.
+This uses static bootstrap pages and serialized entries, not the shared
+process allocator or scheduler (no relocations, interpreter, TLS or general
+spawn). Asynchronous EL0 interrupts and EL0 FP/SIMD are disabled. Concurrent
+EL0 scheduling, general process address-space lifecycle, capability IPC, and
+SPI routing are not implemented. PSCI powers off the guest cleanly.
 
 ## Verify
 
