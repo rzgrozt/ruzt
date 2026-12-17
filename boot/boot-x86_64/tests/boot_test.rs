@@ -464,6 +464,7 @@ enum Services {
     GpuConsole,
     BlockConsole,
     InputConsole,
+    NormalInput,
     FilesystemConsole,
     VolumeConsole,
     RecoverVolumeConsole,
@@ -546,6 +547,110 @@ fn verify_gpu_replacement(uefi: bool) {
     );
 }
 
+
+#[test]
+fn test_normal_input_routes_native_devices_and_preserves_ps2_fallback() {
+    let temp = tempfile::tempdir().expect("create ordinary input test");
+    for uefi in [false, true] {
+        let disk = build_firmware_image(temp.path(), "", Services::NormalInput, uefi);
+        let drives = uefi.then(|| {
+            let (code, vars) = ovmf_firmware();
+            boot_x86_64::ovmf_drives(code, vars, &temp.path().join("normal-input-ovmf-vars.fd"))
+                .expect("copy input fixture firmware")
+        });
+        let mut base = vec!["-machine", "q35", "-cpu", "max"];
+        if let Some(drives) = &drives {
+            base.extend(drives.iter().map(String::as_str));
+        }
+        let mut native = base.clone();
+        native.extend([
+            "-device",
+            "intel-iommu,caching-mode=on,intremap=on",
+            "-device",
+            "virtio-mouse-pci,addr=7,disable-legacy=on,iommu_platform=on",
+            "-device",
+            "virtio-keyboard-pci,addr=6,disable-legacy=on,iommu_platform=on",
+        ]);
+        let serial = temp.path().join(format!("input-native-{uefi}.log"));
+        {
+            let mut guest = start_guest_with_devices(&disk, &serial, &native);
+            wait_for_serial(
+                &mut guest.child,
+                &serial,
+                "rootsrv: isolated native keyboard and pointer ready",
+                Instant::now() + BOOT_TIMEOUT,
+            );
+            let deadline = Instant::now() + ACTION_TIMEOUT;
+            for (command, ready) in [
+                ("sendkey spc", "rootsrv: native Space diagnostic activated"),
+                ("mouse_move -4 9", "rootsrv: native pointer motion received"),
+                (
+                    "mouse_button 1",
+                    "rootsrv: native primary-button diagnostic activated",
+                ),
+            ] {
+                monitor(&mut guest.child, command);
+                wait_for_serial(&mut guest.child, &serial, ready, deadline);
+            }
+            let trace = std::fs::read_to_string(&serial).unwrap();
+            assert_markers(
+                &trace,
+                &[
+                    "rootsrv: supervised volatile native filesystem ready",
+                    "rootsrv: isolated native keyboard and pointer ready",
+                    "rootsrv: native Space diagnostic activated",
+                    "rootsrv: native pointer motion received",
+                    "rootsrv: native primary-button diagnostic activated",
+                ],
+            );
+            assert!(
+                !trace.contains("rootsrv: Space key received"),
+                "PS/2 must not duplicate native keyboard actions"
+            );
+            assert!(
+                !trace.contains("native input: Key"),
+                "production input must not trace typed events"
+            );
+            assert!(
+                !trace.contains("input control attenuation"),
+                "this image must not run fixture-only code"
+            );
+            monitor(&mut guest.child, "quit");
+            assert!(guest.child.wait().unwrap().success());
+        }
+
+        // The same binaries fall back without a native keyboard. BIOS also
+        // tests a detected keyboard that cannot acquire translated DMA.
+        let serial = temp.path().join(format!("input-fallback-{uefi}.log"));
+        if !uefi {
+            base.extend([
+                "-device",
+                "virtio-keyboard-pci,addr=6,disable-legacy=on,iommu_platform=on",
+            ]);
+        }
+        let mut guest = start_guest_with_devices(&disk, &serial, &base);
+        wait_for_serial(
+            &mut guest.child,
+            &serial,
+            "rootsrv thread waiting for keyboard IRQ",
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        monitor(&mut guest.child, "sendkey spc");
+        let trace = wait_for_serial(
+            &mut guest.child,
+            &serial,
+            "rootsrv: Space key received",
+            Instant::now() + ACTION_TIMEOUT,
+        );
+        if !uefi {
+            assert!(trace.contains("virtioinputd process created"));
+            assert!(trace.contains("user process virtioinputd terminated"));
+        }
+        assert!(!trace.contains("native Space diagnostic activated"));
+        monitor(&mut guest.child, "quit");
+        assert!(guest.child.wait().unwrap().success());
+    }
+}
 
 #[test]
 fn test_isolated_keyboard_and_pointer_deliver_after_a_driver_restart() {
@@ -879,6 +984,7 @@ fn build_firmware_image(
     let debug_dir = build_dir.join("x86_64-unknown-none/debug");
 
     let programs = match services {
+        Services::NormalInput => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv", "virtioinputd"][..],
         Services::None => &[][..],
         Services::GpuConsole => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv", "virtiogpud"][..],
         Services::InputConsole => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv", "virtioinputd"][..],
@@ -913,8 +1019,10 @@ fn build_firmware_image(
                 "--target-dir",
             ])
             .arg(&build_dir)
-            .args(["--features", "rootsrv/qemu-boot-programs-test,rootsrv/qemu-pcid-test,rootsrv/qemu-ipc-badge-test,pcid/qemu-restart-test"])
             .current_dir(workspace.join("servers"));
+        if !matches!(services, Services::NormalInput) {
+            build.args(["--features", "rootsrv/qemu-boot-programs-test,rootsrv/qemu-pcid-test,rootsrv/qemu-ipc-badge-test,pcid/qemu-restart-test"]);
+        }
         match services {
             Services::PciInterruptConsole => build.args([
                 "--features",
@@ -943,6 +1051,7 @@ fn build_firmware_image(
                 "--features",
                 "rootsrv/qemu-volume-test,filesrv/qemu-volume-test",
             ]),
+            Services::NormalInput => build.args(["-p", "virtioinputd"]),
             Services::InputConsole => build.args([
                 "-p", "virtioinputd", "--features",
                 "rootsrv/qemu-input-test,virtioinputd/qemu-restart-test",
