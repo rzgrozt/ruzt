@@ -42,6 +42,22 @@ fn bitmap(io: &mut PciTransport, kind: u8) -> Result<[u8; 128], Error> {
     Err(Error::Device)
 }
 
+const DELIVERY_NS: u64 = 1_000_000_000;
+fn deadline(after: u64) -> u64 {
+    ruzt_runtime::syscall::monotonic_ns()
+        .expect("input monotonic clock")
+        .saturating_add(after)
+}
+fn deliver(message: &IpcMessage, limit: u64) {
+    // Timeout withdraws any undelivered packet. Never continue after losing a
+    // transition: the supervisor learns of exit out-of-band and resets this
+    // source. A reader might already have consumed a prefix of the report.
+    match ruzt_ipc::send_until(input::EVENTS, message, limit) {
+        Ok(()) => {}
+        Err(ruzt_abi::ErrorCode::TimedOut) => ruzt_runtime::syscall::exit(input::STALLED_CONSUMER),
+        Err(_) => ruzt_runtime::syscall::exit(22),
+    }
+}
 fn main() -> ! {
     #[cfg(feature = "qemu-restart-test")]
     {
@@ -49,7 +65,7 @@ fn main() -> ! {
         // Startup grants are directional and do not confer enumeration. Run
         // these checks inside the unprivileged driver, not only in rootsrv.
         assert_eq!(
-            ruzt_ipc::send(input::CONTROL, &IpcMessage::default()),
+            ruzt_ipc::send_until(input::CONTROL, &IpcMessage::default(), 0),
             Err(ErrorCode::CapRightsViolation)
         );
         assert_eq!(
@@ -70,7 +86,7 @@ fn main() -> ! {
     };
     let mut q = Queue::new(io, dma).expect("initialize input event queue");
     let mut reports = Reports::new(source);
-    ruzt_ipc::send(input::EVENTS, &source.ready()).expect("announce input service");
+    deliver(&source.ready(), deadline(5_000_000_000));
     loop {
         let w =
             ruzt_ipc::wait_any(&[input::CONTROL, IRQ]).expect("wait for input IRQ or supervisor");
@@ -81,10 +97,9 @@ fn main() -> ! {
                 ruzt_driver_sdk::acknowledge_irq(IRQ).expect("rearm input MSI-X");
                 let mut events = [Raw::default(); SIZE];
                 let n = q.drain(&mut events).expect("validate input completions");
+                let limit = deadline(DELIVERY_NS);
                 for &r in &events[..n] {
-                    reports.accept(r, |e| {
-                        ruzt_ipc::send(input::EVENTS, &e.message()).expect("deliver input report")
-                    });
+                    reports.accept(r, |e| deliver(&e.message(), limit));
                 }
             }
             WAIT_MESSAGE => {
@@ -96,14 +111,13 @@ fn main() -> ! {
                 {
                     ruzt_runtime::syscall::exit(23);
                 }
-                ruzt_ipc::send(
-                    input::EVENTS,
+                deliver(
                     &IpcMessage {
                         label: input::BAD_REQUEST,
                         ..IpcMessage::default()
                     },
-                )
-                .expect("reject invalid input control");
+                    deadline(DELIVERY_NS),
+                );
             }
             WAIT_ENDPOINT_CLOSED => ruzt_runtime::syscall::exit(0),
             _ => panic!("unexpected input wait"),

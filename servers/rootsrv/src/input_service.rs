@@ -22,6 +22,17 @@ fn slot(i: usize, kind: u8) -> u64 {
     cptr_path(&[TABLE as u8, kind + i as u8 * 8]).unwrap()
 }
 
+fn until(after: u64) -> Result<u64, ErrorCode> {
+    Ok(ruzt_runtime::syscall::monotonic_ns()?.saturating_add(after))
+}
+fn wait_for(cap: u64) -> Result<WaitEvent, ErrorCode> {
+    ruzt_ipc::wait_any_until(&[cap], until(10_000_000_000)?)
+}
+#[cfg(feature = "qemu-input-test")]
+fn command(cap: u64, m: &IpcMessage) -> Result<(), ErrorCode> {
+    ruzt_ipc::send_until(cap, m, until(1_000_000_000)?)
+}
+
 pub(super) struct Inputs {
     kinds: [Option<Source>; MAX],
 }
@@ -125,24 +136,25 @@ impl Inputs {
         // cannot command the replacement. A malformed control cannot emit data.
         ruzt_ipc::mint(slot(i, CONTROL), slot(i, STALE), CapRights::READ, 0)?;
         assert_eq!(
-            ruzt_ipc::send(slot(i, STALE), &IpcMessage::default()),
+            command(slot(i, STALE), &IpcMessage::default()),
             Err(ErrorCode::CapRightsViolation)
         );
         ruzt_ipc::delete(slot(i, STALE))?;
-        ruzt_ipc::send(slot(i, CONTROL), &IpcMessage::default())?;
-        let mut bad = IpcMessage::default();
-        ruzt_ipc::recv(slot(i, EVENTS), &mut bad)?;
+        command(slot(i, CONTROL), &IpcMessage::default())?;
+        let bad = wait_for(slot(i, EVENTS))?;
+        assert_eq!(bad.kind, WAIT_MESSAGE);
+        let bad = bad.message;
         assert_eq!(bad.label, ruzt_abi::input::BAD_REQUEST);
         assert!(Source::Keyboard.decode(&bad).is_err());
         ruzt_ipc::mint(slot(i, CONTROL), slot(i, STALE), CapRights::WRITE, 0)?;
-        ruzt_ipc::send(
+        command(
             slot(i, CONTROL),
             &IpcMessage {
                 label: ruzt_abi::input::TEST_EXIT,
                 ..IpcMessage::default()
             },
         )?;
-        let event = ruzt_ipc::wait_any(&[slot(i, EVENTS)])?;
+        let event = wait_for(slot(i, EVENTS))?;
         assert_eq!(event.kind, WAIT_ENDPOINT_CLOSED);
         assert_eq!(
             self.handle(i, event)?,
@@ -150,18 +162,37 @@ impl Inputs {
         );
         assert_eq!(self.kinds[i], Some(Source::Keyboard));
         assert_eq!(
-            ruzt_ipc::send(slot(i, STALE), &IpcMessage::default()),
+            command(slot(i, STALE), &IpcMessage::default()),
             Err(ErrorCode::NotFound)
         );
         ruzt_ipc::delete(slot(i, STALE))?;
         super::write_line(
             "rootsrv: input control attenuation, stale endpoint and restarted keyboard verified",
         );
+        // Remain alive but decline to receive the real key the host is about
+        // to inject. Waiting solely on process status cannot rendezvous with it.
+        super::write_line("rootsrv: stall keyboard delivery now");
+        let status_event = ruzt_ipc::wait_any_until(&[slot(i, STATUS)], until(20_000_000_000)?)?;
+        assert_eq!(status_event.kind, ruzt_abi::WAIT_PROCESS_EXITED);
+        let status = ruzt_ipc::poll_process(slot(i, STATUS))?;
+        assert_eq!(status.kind, ruzt_abi::PROCESS_EXITED);
+        assert_eq!(status.code, ruzt_abi::input::STALLED_CONSUMER);
+        let closed = wait_for(slot(i, EVENTS))?;
+        assert_eq!(closed.kind, WAIT_ENDPOINT_CLOSED);
+        assert_eq!(
+            self.handle(i, closed)?,
+            Some((Source::Keyboard, Event::Reset))
+        );
+        assert_eq!(self.kinds[i], Some(Source::Keyboard));
+        super::write_line("rootsrv: stalled consumer withdrew event and reset only the keyboard");
         Ok(())
     }
 }
 fn retire(i: usize) -> Result<(), ErrorCode> {
-    ruzt_ipc::wait_process(slot(i, STATUS))?;
+    if wait_for(slot(i, STATUS))?.kind != ruzt_abi::WAIT_PROCESS_EXITED {
+        return Err(ErrorCode::BadMessage);
+    }
+    ruzt_ipc::poll_process(slot(i, STATUS))?;
     ruzt_ipc::revoke(slot(i, DEVICE))?;
     ruzt_ipc::revoke(slot(i, MEMORY))?;
     for k in [STATUS, CONTROL, EVENTS] {
@@ -198,15 +229,28 @@ fn spawn(i: usize) -> Result<Option<Source>, ErrorCode> {
         ruzt_ipc::delete(slot(i, CONTROL))?;
         return Err(e);
     }
-    let event = ruzt_ipc::wait_any(&[slot(i, EVENTS)])?;
-    if event.kind == WAIT_ENDPOINT_CLOSED {
-        retire(i)?;
-        return Ok(None);
+    match wait_for(slot(i, EVENTS)) {
+        Ok(e) if e.kind == WAIT_MESSAGE => {
+            if let Ok(source) = Source::from_ready(&e.message) {
+                return Ok(Some(source));
+            }
+        }
+        Ok(e) if e.kind == WAIT_ENDPOINT_CLOSED => {
+            retire(i)?;
+            return Ok(None);
+        }
+        Err(ErrorCode::TimedOut) => {}
+        Err(error) => return Err(error),
+        _ => {}
     }
-    if event.kind != WAIT_MESSAGE {
-        return Err(ErrorCode::BadMessage);
+    // Malformed or absent readiness: cancel the child's endpoints and device
+    // rights. Only retire after bounded confirmation of exit; on a second
+    // timeout retain the old status/budget rather than reuse live resources.
+    for k in [CONTROL, EVENTS, DEVICE] {
+        ruzt_ipc::revoke(slot(i, k))?;
     }
-    Source::from_ready(&event.message).map(Some)
+    retire(i)?;
+    Ok(None)
 }
 
 #[cfg(feature = "qemu-input-test")]

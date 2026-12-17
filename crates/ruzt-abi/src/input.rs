@@ -65,6 +65,9 @@ pub const MEMORY: u64 = 3;
 pub const TEST_EXIT: u64 = 0x4910;
 /// Invalid supervisor command.
 pub const BAD_REQUEST: u64 = 0x4911;
+/// Driver exit status when a live consumer fails to accept a whole report
+/// batch before its deadline. The supervisor must deliver a source reset.
+pub const STALLED_CONSUMER: u32 = 21;
 const READY: u64 = 0x4900;
 const EVENT: u64 = 0x4901;
 fn packet(label: u64, bytes: &[u8]) -> IpcMessage {

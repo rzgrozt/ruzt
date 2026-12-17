@@ -528,6 +528,19 @@ fn test_isolated_keyboard_and_pointer_deliver_after_a_driver_restart() {
         "rootsrv: input control attenuation, stale endpoint and restarted keyboard verified",
         Instant::now() + BOOT_TIMEOUT,
     );
+    wait_for_serial(
+        &mut guest.child,
+        &serial,
+        "rootsrv: stall keyboard delivery now",
+        Instant::now() + ACTION_TIMEOUT,
+    );
+    monitor(&mut guest.child, "sendkey a");
+    wait_for_serial(
+        &mut guest.child,
+        &serial,
+        "rootsrv: stalled consumer withdrew event and reset only the keyboard",
+        Instant::now() + ACTION_TIMEOUT,
+    );
     let deadline = Instant::now() + ACTION_TIMEOUT;
     for (command, marker) in [
         (
@@ -550,6 +563,22 @@ fn test_isolated_keyboard_and_pointer_deliver_after_a_driver_restart() {
         monitor(&mut guest.child, command);
         wait_for_serial(&mut guest.child, &serial, marker, deadline);
     }
+    let log = std::fs::read_to_string(&serial).expect("read guest input results");
+    assert_markers(
+        &log,
+        &[
+            "rootsrv: stalled consumer withdrew event and reset only the keyboard",
+            "native input: Key { code: 57, state: Pressed }",
+            "native input: Key { code: 57, state: Released }",
+            "native input: Motion { dx: 11, dy: -7 }",
+            "native input: Button { code: 272, pressed: true }",
+            "native input: Button { code: 272, pressed: false }",
+        ],
+    );
+    assert!(
+        !log.contains("native input: Key { code: 30,"),
+        "stalled key was replayed"
+    );
     monitor(&mut guest.child, "quit");
     assert!(guest.child.wait().unwrap().success());
 }
