@@ -10,8 +10,8 @@ const REP: u64 = 24;
 const FRAME: u64 = 25;
 const CONF: u64 = 26;
 const PROG: u64 = 27;
-const STATUS: u64 = 28;
-const MEMORY: u64 = 29;
+const STATUS: u64 = 33;
+const MEMORY: u64 = 34;
 const VOLUME: [u8; 16] = *b"TIS-NV-test-only"; // public fixture identity, not key material
 
 fn deadline() -> u64 {
