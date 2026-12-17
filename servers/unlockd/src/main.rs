@@ -2,11 +2,15 @@
 #![no_std]
 #![no_main]
 
-use ruzt_abi::{ErrorCode, IpcMessage, PROCESS_ADDRESS_SPACE};
+use ruzt_abi::{
+    trust::{self, Enrollment},
+    ErrorCode, IpcMessage, PROCESS_ADDRESS_SPACE,
+};
 use ruzt_runtime::syscall::{exit, monotonic_ns};
 use ruzt_seal::{
     Header, MasterKey, NormalKey, RecoveryKey, ScratchBlock, HEADER_BYTES, KDF_BLOCKS,
 };
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 const REQUEST: u64 = 0;
@@ -14,6 +18,7 @@ const REPLY: u64 = 1;
 const INPUT: u64 = 2;
 const OUTPUT: u64 = 3;
 const TPM: u64 = 4;
+const ENROLLED: u64 = 5;
 const INPUT_BYTES: usize = 4096;
 const START: u64 = 1;
 const OK: u64 = 2;
@@ -74,7 +79,11 @@ impl Drop for PrivateScratch {
     }
 }
 
-fn key_from(input: &mut [u8; INPUT_BYTES], caps: u8) -> Option<MasterKey> {
+fn key_from(
+    input: &mut [u8; INPUT_BYTES],
+    caps: u8,
+    enrollment: Option<Enrollment>,
+) -> Option<MasterKey> {
     if &input[..8] != b"RZUNLK01" {
         return None;
     }
@@ -85,6 +94,14 @@ fn key_from(input: &mut [u8; INPUT_BYTES], caps: u8) -> Option<MasterKey> {
     let len = usize::from(u16::from_le_bytes(input[32..34].try_into().ok()?));
     if len > 1024 || input[PAYLOAD + len..].iter().any(|&b| b != 0) {
         return None;
+    }
+    if let Some(provisioned) = enrollment {
+        let actual_header: [u8; 32] = Sha256::digest(&input[HEADER_OFFSET..PAYLOAD]).into();
+        match mode {
+            NORMAL if provisioned.authorizes_normal(expected, actual_header, handle, pcr) => (),
+            RECOVERY if provisioned.authorizes_recovery(expected, actual_header) => (),
+            _ => return None,
+        }
     }
     let header = Header::from_bytes(&input[HEADER_OFFSET..PAYLOAD]).ok()?;
     match mode {
@@ -138,6 +155,24 @@ fn key_from(input: &mut [u8; INPUT_BYTES], caps: u8) -> Option<MasterKey> {
 }
 
 fn open_once() -> Option<MasterKey> {
+    // Default builds require a separate authorized read-only enrollment frame
+    // before accepting an operator credential frame. No inferred settings.
+    let enrollment = if cfg!(feature = "fixture-provision") {
+        None
+    } else {
+        let mut provision = IpcMessage::default();
+        ruzt_ipc::recv_with_caps(REQUEST, &mut provision, ENROLLED, 1).ok()?;
+        if provision.label != trust::BROKER_BIND_ENROLLMENT
+            || provision.cap_count != 1
+            || provision.length != 0
+        {
+            return None;
+        }
+        let mut descriptor = [0u8; trust::ENROLLMENT_BYTES];
+        ruzt_ipc::read_frame(ENROLLED, 0, &mut descriptor).ok()?;
+        ruzt_ipc::delete(ENROLLED).ok()?;
+        Some(Enrollment::decode(&descriptor).ok()?)
+    };
     let mut auth = IpcMessage::default();
     ruzt_ipc::recv_with_caps(REQUEST, &mut auth, OUTPUT, 2).ok()?;
     if auth.label != START || auth.length != 0 || !matches!(auth.cap_count, 1 | 2) {
@@ -151,7 +186,7 @@ fn open_once() -> Option<MasterKey> {
     ruzt_ipc::delete(INPUT).ok()?;
     // An explicitly empty output prevents an old handoff from surviving an unlock failure.
     ruzt_ipc::write_frame(OUTPUT, 0, &[0; INPUT_BYTES]).ok()?;
-    key_from(&mut input, auth.cap_count)
+    key_from(&mut input, auth.cap_count, enrollment)
 }
 
 fn main() -> ! {

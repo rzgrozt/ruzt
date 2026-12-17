@@ -22,10 +22,26 @@ struct Config {
     index: u32,
     pcr: [u8; 3],
     volume: [u8; 16],
+    policy: Option<[u8; 32]>,
 }
 
 impl Config {
-    fn read() -> Option<Self> {
+    fn read(role: u64) -> Option<Self> {
+        if role == trust::BROKER_BIND_ENROLLMENT {
+            let mut bytes = [0; trust::ENROLLMENT_BYTES];
+            ruzt_ipc::read_frame(BROKER_CONFIG_SLOT, 0, &mut bytes).ok()?;
+            let record = trust::Enrollment::decode(&bytes).ok()?;
+            return Some(Self {
+                index: record.anchor_index,
+                pcr: trust::AUTHENTICATED_BOOT_PCRS,
+                volume: record.volume_id,
+                policy: Some(record.anchor_policy),
+            });
+        }
+        if !cfg!(feature = "fixture-provision") || role != trust::BROKER_BIND_CONFIG {
+            return None;
+        }
+
         let mut data = [0u8; BROKER_CONFIG_BYTES];
         ruzt_ipc::read_frame(BROKER_CONFIG_SLOT, 0, &mut data).ok()?;
         let index = u32::from_le_bytes(data[..4].try_into().ok()?);
@@ -34,7 +50,12 @@ impl Config {
         // Only an explicit experimental BIOS PCR9 or authenticated UEFI 4/7/9 policy.
         // The NV index itself authenticates PolicyPCR against enrollment.
         let approved = pcr == [0x90, 2, 0] || (cfg!(feature = "fixture-pcr9") && pcr == [0, 2, 0]);
-        (tpm::allowed_index(index) && approved).then_some(Self { index, pcr, volume })
+        (tpm::allowed_index(index) && approved).then_some(Self {
+            index,
+            pcr,
+            volume,
+            policy: None,
+        })
     }
 }
 
@@ -134,17 +155,17 @@ fn main() -> ! {
     let mut start = IpcMessage::default();
     ruzt_ipc::recv_with_caps(BROKER_REQUEST_SLOT, &mut start, BROKER_CONFIG_SLOT, 1)
         .expect("receive supervisor broker config");
-    if start.label != trust::BROKER_BIND_CONFIG || start.length != 0 || start.cap_count != 1 {
+    if start.length != 0 || start.cap_count != 1 {
         exit(2);
     }
-    let Some(config) = Config::read() else {
+    let Some(config) = Config::read(start.label) else {
         exit(2);
     };
     let mapped = ruzt_driver_sdk::map_mmio(BROKER_TPM_SLOT, 0x6200_0000, true)
         .expect("broker locality lease");
     let local = tpm::Locality::acquire(mapped).expect("broker request TPM locality");
     local
-        .verify_index(config.index)
+        .verify_index(config.index, config.policy.as_ref())
         .expect("validated PCR-only WRITEALL NV index");
     let mut broker = Broker {
         config,

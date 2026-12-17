@@ -5,7 +5,8 @@ edition = "2021"
 publish = false
 
 [features]
-fixture-pcr9 = []
+fixture-provision = []
+fixture-pcr9 = ["fixture-provision"]
 
 [dependencies]
 ruzt-abi = { path = "../../crates/ruzt-abi" }
@@ -15,6 +16,7 @@ ruzt-runtime = { path = "../../crates/ruzt-runtime" }
 ruzt-seal = { path = "../../crates/ruzt-seal", features = ["trusted-handoff"] }
 ruzt-tpm2 = { path = "../../crates/ruzt-tpm2" }
 zeroize = { version = "1.9", default-features = false }
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
 
 [[bin]]
 name = "unlockd"

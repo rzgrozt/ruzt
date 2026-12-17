@@ -272,3 +272,194 @@ pub const BROKER_CONFIG_BYTES: usize = 23;
 /// Before granting the broker request endpoint to clients, the boot supervisor
 /// sends one cap-only label-0 message delivering the immutable configuration frame.
 pub const BROKER_BIND_CONFIG: u64 = 0;
+
+/// Cap-only message from the trusted boot supervisor carrying a distinct enrolled descriptor.
+pub const BROKER_BIND_ENROLLMENT: u64 = 10;
+/// Fixed default policy selector: SHA-256 PCR4, PCR7 and PCR9.
+pub const AUTHENTICATED_BOOT_PCRS: [u8; 3] = [0x90, 2, 0];
+
+/// Enrollment descriptor size. No keys, operator input or platform authorization secrets.
+pub const ENROLLMENT_BYTES: usize = 97;
+const ENROLLMENT_MAGIC: &[u8; 8] = b"RZTRST01";
+
+/// Independently authorized metadata from the verified boot supervisor, not an
+/// operator credential or an untrusted disk header. The transport capability is
+/// the authority; `decode` only validates shape and reserved namespaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Enrollment {
+    /// The only volume whose Header and external commitment may be operated upon.
+    pub volume_id: [u8; 16],
+    /// Policy-protected TPM NV index used for this volume's durable anchor.
+    pub anchor_index: u32,
+    /// Exact persistent TPM handle wrapping the platform seed.
+    pub seed_handle: u32,
+    /// SHA-256 of the exact enrolled, authenticated wrapped Header.
+    pub header_hash: [u8; 32],
+    /// Exact public SHA-256 policy digest enrolled on the TPM NV index.
+    pub anchor_policy: [u8; 32],
+    /// An operator may explicitly choose offline recovery (no implicit fallback).
+    pub recovery_permitted: bool,
+}
+
+impl Enrollment {
+    /// Check that ordinary operator input can open only an enrolled Header with
+    /// the enrolled TPM secret and the fixed measured/verified boot selector.
+    pub fn authorizes_normal(
+        &self,
+        id: [u8; 16],
+        header: [u8; 32],
+        handle: u32,
+        pcr: [u8; 3],
+    ) -> bool {
+        id == self.volume_id
+            && header == self.header_hash
+            && handle == self.seed_handle
+            && pcr == AUTHENTICATED_BOOT_PCRS
+    }
+
+    /// Check an explicit recovery offer for the exact enrolled wrapped Header.
+    pub fn authorizes_recovery(&self, id: [u8; 16], header: [u8; 32]) -> bool {
+        self.recovery_permitted && id == self.volume_id && header == self.header_hash
+    }
+
+    /// Canonical, little-endian format.
+    pub fn encode(self) -> [u8; ENROLLMENT_BYTES] {
+        let mut bytes = [0u8; ENROLLMENT_BYTES];
+        bytes[..8].copy_from_slice(ENROLLMENT_MAGIC);
+        bytes[8..24].copy_from_slice(&self.volume_id);
+        bytes[24..28].copy_from_slice(&self.anchor_index.to_le_bytes());
+        bytes[28..32].copy_from_slice(&self.seed_handle.to_le_bytes());
+        bytes[32..64].copy_from_slice(&self.header_hash);
+        bytes[64..96].copy_from_slice(&self.anchor_policy);
+        bytes[96] = u8::from(self.recovery_permitted);
+        bytes
+    }
+
+    /// Reject all missing, unknown, malformed or downgradeable descriptors.
+    /// A matching descriptor does not, by itself, authenticate the sending service.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ErrorCode> {
+        if bytes.len() != ENROLLMENT_BYTES || &bytes[..8] != ENROLLMENT_MAGIC {
+            return Err(ErrorCode::BadMessage);
+        }
+        let anchor_index = bytes[24..28]
+            .try_into()
+            .map(u32::from_le_bytes)
+            .map_err(|_| ErrorCode::BadMessage)?;
+        let seed_handle = bytes[28..32]
+            .try_into()
+            .map(u32::from_le_bytes)
+            .map_err(|_| ErrorCode::BadMessage)?;
+        let recovery_permitted = match bytes[96] {
+            0 => false,
+            1 => true,
+            _ => return Err(ErrorCode::BadMessage),
+        };
+        if !(0x0150_0020..0x0150_0030).contains(&anchor_index)
+            || !(0x8100_0020..0x8100_0030).contains(&seed_handle)
+            || bytes[8..24].iter().all(|&b| b == 0)
+            || bytes[32..64].iter().all(|&b| b == 0)
+            || bytes[64..96].iter().all(|&b| b == 0)
+        {
+            return Err(ErrorCode::BadMessage);
+        }
+        Ok(Self {
+            volume_id: bytes[8..24].try_into().map_err(|_| ErrorCode::BadMessage)?,
+            anchor_index,
+            seed_handle,
+            header_hash: bytes[32..64]
+                .try_into()
+                .map_err(|_| ErrorCode::BadMessage)?,
+            anchor_policy: bytes[64..96]
+                .try_into()
+                .map_err(|_| ErrorCode::BadMessage)?,
+            recovery_permitted,
+        })
+    }
+}
+
+#[cfg(test)]
+mod enrollment_tests {
+    use super::*;
+
+    const RECORD: Enrollment = Enrollment {
+        volume_id: [1; 16],
+        anchor_index: 0x0150_0020,
+        seed_handle: 0x8100_002e,
+        header_hash: [9; 32],
+        anchor_policy: [8; 32],
+        recovery_permitted: true,
+    };
+
+    #[test]
+    fn operator_input_cannot_choose_an_unenrolled_context_or_weaken_boot_policy() {
+        let record = RECORD;
+        let id = record.volume_id;
+        let header = record.header_hash;
+        assert!(record.authorizes_normal(id, header, record.seed_handle, AUTHENTICATED_BOOT_PCRS));
+        assert!(!record.authorizes_normal(id, header, record.seed_handle, [0, 2, 0]));
+        assert!(!record.authorizes_normal(
+            id,
+            header,
+            record.seed_handle - 1,
+            AUTHENTICATED_BOOT_PCRS
+        ));
+        assert!(!record.authorizes_normal(
+            [2; 16],
+            header,
+            record.seed_handle,
+            AUTHENTICATED_BOOT_PCRS
+        ));
+        assert!(!record.authorizes_normal(
+            id,
+            [10; 32],
+            record.seed_handle,
+            AUTHENTICATED_BOOT_PCRS
+        ));
+        assert!(record.authorizes_recovery(id, header));
+        assert!(!record.authorizes_recovery(id, [10; 32]));
+        assert!(!Enrollment {
+            recovery_permitted: false,
+            ..record
+        }
+        .authorizes_recovery(id, header));
+    }
+
+    #[test]
+    fn enrollment_is_context_bound_and_explicit() {
+        assert!(Enrollment::decode(&[0; ENROLLMENT_BYTES]).is_err());
+        let encoded = RECORD.encode();
+        for cut in 0..ENROLLMENT_BYTES {
+            assert!(Enrollment::decode(&encoded[..cut]).is_err());
+        }
+        assert_eq!(Enrollment::decode(&encoded), Ok(RECORD));
+        for bad in [
+            Enrollment {
+                anchor_index: 0x0150_0040,
+                ..RECORD
+            },
+            Enrollment {
+                seed_handle: 0x8000_0030,
+                ..RECORD
+            },
+            Enrollment {
+                volume_id: [0; 16],
+                ..RECORD
+            },
+            Enrollment {
+                header_hash: [0; 32],
+                ..RECORD
+            },
+            Enrollment {
+                anchor_policy: [0; 32],
+                ..RECORD
+            },
+        ] {
+            assert!(Enrollment::decode(&bad.encode()).is_err());
+        }
+        let no_recovery = Enrollment {
+            recovery_permitted: false,
+            ..RECORD
+        };
+        assert_eq!(Enrollment::decode(&no_recovery.encode()), Ok(no_recovery));
+    }
+}

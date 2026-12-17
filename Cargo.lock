@@ -1302,6 +1302,7 @@ dependencies = [
  "ruzt-runtime",
  "ruzt-seal",
  "ruzt-tpm2",
+ "sha2",
  "zeroize",
 ]
 

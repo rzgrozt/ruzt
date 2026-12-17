@@ -224,7 +224,7 @@ impl Locality {
         Ok(policy)
     }
 
-    pub fn verify_index(&self, index: u32) -> Result<()> {
+    pub fn verify_index(&self, index: u32, expected_policy: Option<&[u8; 32]>) -> Result<()> {
         if !allowed_index(index) {
             return Err(Error::Protocol);
         }
@@ -249,6 +249,11 @@ impl Locality {
             || field::<2>(r, 60)? != SHA256_BANK.to_be_bytes()
         {
             return Err(Error::Protocol);
+        }
+        if let Some(policy) = expected_policy {
+            if field::<32>(r, 24)? != *policy {
+                return Err(Error::Protocol);
+            }
         }
         Ok(())
     }
