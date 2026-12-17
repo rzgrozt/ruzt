@@ -103,3 +103,38 @@ PCR9 only.
 The provisioning credentials, TPM object/index and certificates are temporary
 test values; this is not real-firmware enrollment or the production storage
 provisioning path.
+
+### Default brokers with detached enrollment
+
+This separate signed-guest test leaves `trustd` and `unlockd` on their default
+strict configuration, with neither `fixture-provision` nor `fixture-pcr9`:
+
+```sh
+cargo test --locked -p boot-x86_64 --test boot_test \
+  test_strict_signed_enrollment_controls_native_storage_mount -- --ignored
+```
+
+The fixture generates an Ed25519 authority separate from the ephemeral
+firmware signing keys. Its public key, test realm, expected volume and fixed
+epoch are pinned before the first measured boot. It cannot sign the detached
+record until the real firmware/guest measurements have been replayed and
+the TPM has enrolled the policy and initial external commitment. The
+resulting 193-byte public record binds that policy, seed handle, anchor
+index and wrapped header to the approved scope. It is not part of the
+measured boot image.
+
+The launcher reads exactly one public block outside the sealed tree. The
+remainder of that block must be zero. The data disk itself is still
+writable for the filesystem; the bounded enrollment read is read-only.
+With the same EFI image, TPM state and data disk, an empty block and a
+corrupted signature must both be refused before the launcher creates any
+credential or broker process. Neither refusal may change the disk or
+external commitment. Then the valid record must authorize both default
+brokers and an encrypted mount supplied with a freshly written fixture
+credential frame. The test exercises publication before a simulated power
+cut, reopening committed data and refusing a stale complete disk with the
+valid public record still present.
+
+The public descriptor is not a credential. The test shim supplies only a
+known disposable passphrase. This does not configure a production operator
+input route, a signing service, a physical TPM or a host firmware key.
