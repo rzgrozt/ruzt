@@ -368,6 +368,17 @@ fn invoke_irq(
     }
 }
 
+pub(crate) fn random_bytes(destination: u64, length: u64) -> Result<(), ErrorCode> {
+    let len = usize::try_from(length).map_err(|_| ErrorCode::BadMessage)?;
+    if len == 0 || len > ruzt_abi::RANDOM_MAX_BYTES {
+        return Err(ErrorCode::BadMessage);
+    }
+    let root = sched::with_current_user(|user| user.root()).ok_or(ErrorCode::InvalidCap)?;
+    let mut scratch = zeroize::Zeroizing::new([0u8; ruzt_abi::RANDOM_MAX_BYTES]);
+    super::entropy::fill(&mut scratch[..len])?;
+    user_mem::write_user_buffer(root, destination, &scratch[..len])
+}
+
 pub(crate) fn monotonic_time(destination: u64) -> Result<(), ErrorCode> {
     let root = sched::with_current_user(|process| process.root()).ok_or(ErrorCode::InvalidCap)?;
     user_mem::write_user_buffer_with(root, destination, size_of::<u64>(), || {

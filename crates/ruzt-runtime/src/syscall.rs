@@ -80,6 +80,26 @@ pub fn monotonic_ns() -> Result<u64, ErrorCode> {
     Ok(timestamp)
 }
 
+/// Fill a buffer from the kernel's platform entropy source. No fallback is provided.
+pub fn random_bytes(out: &mut [u8]) -> Result<(), ErrorCode> {
+    if out.is_empty() || out.len() > ruzt_abi::RANDOM_MAX_BYTES {
+        return Err(ErrorCode::BadMessage);
+    }
+    // SAFETY: The slice is exclusively writable throughout the bounded syscall.
+    let result = unsafe {
+        syscall(
+            SyscallNumber::RandomBytes,
+            out.as_mut_ptr() as u64,
+            out.len() as u64,
+            0,
+            0,
+            0,
+            0,
+        )
+    };
+    ErrorCode::from_u64(result)
+}
+
 /// Sleep until an absolute deadline on the monotonic clock.
 pub fn sleep_until(deadline_ns: u64) -> Result<(), ErrorCode> {
     // SAFETY: An empty wait list requires no input or output buffers.

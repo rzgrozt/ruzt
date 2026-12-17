@@ -353,6 +353,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "entropyprobe"
+version = "0.1.0"
+dependencies = [
+ "ruzt-abi",
+ "ruzt-runtime",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -865,6 +873,7 @@ dependencies = [
  "uart_16550",
  "volatile",
  "x86_64",
+ "zeroize",
 ]
 
 [[package]]

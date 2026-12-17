@@ -2,6 +2,7 @@
 
 #![allow(unsafe_code)]
 
+mod entropy;
 pub mod invoke;
 mod user;
 pub mod user_mem;
@@ -44,6 +45,8 @@ pub(crate) extern "C" fn syscall_dispatch(args: &SyscallArgs, caller_cs: u64) ->
             .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64()),
         SyscallNumber::MonotonicTime if from_user => user::monotonic_time(args.arg0)
             .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64()),
+        SyscallNumber::RandomBytes if from_user => user::random_bytes(args.arg0, args.arg1)
+            .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64()),
         SyscallNumber::DebugPutChar => {
             crate::serial::SERIAL1.lock().send(args.arg0 as u8);
             ErrorCode::Ok.as_u64()
@@ -62,6 +65,7 @@ pub(crate) extern "C" fn syscall_dispatch(args: &SyscallArgs, caller_cs: u64) ->
         SyscallNumber::Exit
         | SyscallNumber::WaitAny
         | SyscallNumber::WaitAnyUntil
+        | SyscallNumber::RandomBytes
         | SyscallNumber::MonotonicTime
         | SyscallNumber::NotImplemented
         | SyscallNumber::_Reply

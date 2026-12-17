@@ -251,6 +251,10 @@ pub enum SyscallNumber {
     WaitAnyUntil = 7,
     /// Write the monotonic timestamp in nanoseconds to the `u64` at `arg0`.
     MonotonicTime = 8,
+    /// Fill 1..=[`RANDOM_MAX_BYTES`] bytes at `arg0` (`arg1` length).
+    /// Returns `NotImplemented` without an approved source and `WouldBlock`
+    /// after bounded retry. Neither failure writes any bytes.
+    RandomBytes = 9,
 }
 
 impl From<u64> for SyscallNumber {
@@ -264,10 +268,14 @@ impl From<u64> for SyscallNumber {
             6 => Self::WaitAny,
             7 => Self::WaitAnyUntil,
             8 => Self::MonotonicTime,
+            9 => Self::RandomBytes,
             _ => Self::NotImplemented,
         }
     }
 }
+
+/// Maximum output per entropy syscall; no state or capability is transferred.
+pub const RANDOM_MAX_BYTES: usize = 64;
 
 /// Capability operation codes carried by the [`SyscallNumber::Invoke`] wire ABI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
