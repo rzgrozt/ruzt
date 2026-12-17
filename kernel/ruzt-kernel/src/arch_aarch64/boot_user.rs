@@ -1,14 +1,20 @@
 //! Initial staged ELF task and its narrowly scoped native EL0 ABI exercise.
 //! This is not general process creation, scheduling, or an IPC object table.
-use super::bare::{select_task, Serial};
+use super::bare::{select_task, user_buffer, Serial};
 use super::boot_image::{InitialImage, STACK};
 use core::{
     arch::{asm, global_asm},
     fmt::Write,
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
-use ruzt_abi::{CapOp, CapRights, ErrorCode, SyscallNumber, PROCESS_EXITED, PROCESS_FAULTED};
-use ruzt_cap::{CapSlot, CapType, NotificationId, NULL_SLOT};
+use ruzt_abi::{
+    CapOp, CapRights, ErrorCode, SyscallNumber, WaitEvent, PROCESS_EXITED, PROCESS_FAULTED,
+    WAIT_NOTIFICATION,
+};
+use ruzt_cap::{
+    notification_authority, CapSlot, CapType, NotificationId, NotificationState, NULL_SLOT,
+};
+use spin::Mutex;
 
 global_asm!(include_str!("user.S"));
 
@@ -69,7 +75,9 @@ const SLOTS: [[CapSlot; 5]; 2] = [
 
 struct TaskState {
     grants: AtomicBool,
-    pending: AtomicBool,
+    pending: Mutex<NotificationState>,
+    deliveries: AtomicU32,
+    empty: AtomicU32,
     signals: AtomicU32,
     rights: AtomicU32,
     invalid: AtomicU32,
@@ -79,7 +87,9 @@ impl TaskState {
     const fn new() -> Self {
         Self {
             grants: AtomicBool::new(false),
-            pending: AtomicBool::new(false),
+            pending: Mutex::new(NotificationState::EMPTY),
+            deliveries: AtomicU32::new(0),
+            empty: AtomicU32::new(0),
             signals: AtomicU32::new(0),
             rights: AtomicU32::new(0),
             invalid: AtomicU32::new(0),
@@ -119,26 +129,65 @@ fn terminate(frame: &mut UserFrame, value: u64) {
     frame.spsr = EL1H_MASKED;
 }
 
-fn invoke_cap(index: usize, slot: u64, operation: u64) -> ErrorCode {
+fn authority(index: usize, slot: u64, required: CapRights) -> Result<(), ErrorCode> {
     let task = &TASKS[index];
-    let cap = usize::try_from(slot)
+    let visible = usize::try_from(slot)
         .ok()
         .and_then(|slot| SLOTS[index].get(slot))
-        .filter(|entry| entry.cap_type == CapType::Notification(NotificationId(index as u64 + 1)));
-    let Some(cap) = cap.filter(|_| task.grants.load(Ordering::Relaxed)) else {
-        task.invalid.fetch_add(1, Ordering::Relaxed);
-        return ErrorCode::InvalidCap;
-    };
+        .copied()
+        .filter(|_| task.grants.load(Ordering::Relaxed))
+        .unwrap_or(NULL_SLOT);
+    match notification_authority(visible, required) {
+        Ok(id) if id == NotificationId(index as u64 + 1) => Ok(()),
+        Err(ErrorCode::CapRightsViolation) => {
+            task.rights.fetch_add(1, Ordering::Relaxed);
+            Err(ErrorCode::CapRightsViolation)
+        }
+        _ => {
+            task.invalid.fetch_add(1, Ordering::Relaxed);
+            Err(ErrorCode::InvalidCap)
+        }
+    }
+}
+
+fn invoke_cap(index: usize, slot: u64, operation: u64) -> Result<(), ErrorCode> {
     if operation != CapOp::Signal as u64 {
-        return ErrorCode::NotImplemented;
+        return Err(ErrorCode::NotImplemented);
     }
-    if !cap.rights.contains(CapRights::WRITE) {
-        task.rights.fetch_add(1, Ordering::Relaxed);
-        return ErrorCode::CapRightsViolation;
-    }
-    task.pending.store(true, Ordering::Relaxed);
+    authority(index, slot, CapRights::WRITE)?;
+    let task = &TASKS[index];
+    task.pending.lock().signal();
     task.signals.fetch_add(1, Ordering::Relaxed);
-    ErrorCode::Ok
+    Ok(())
+}
+
+fn poll_notification(index: usize, args: &[u64; 31]) -> Result<(), ErrorCode> {
+    // Only one-source, zero-deadline polling is implemented on this backend.
+    // Blocking, other object types, and capability receive windows are not.
+    if args[1] != 1 || args[3..=5] != [0; 3] {
+        return Err(ErrorCode::NotImplemented);
+    }
+    let source = user_buffer::<false>(args[0], size_of::<u64>()).ok_or(ErrorCode::BadMessage)?;
+    let dest = user_buffer::<true>(args[2], size_of::<WaitEvent>()).ok_or(ErrorCode::BadMessage)?;
+    // SAFETY: Validation covered the aligned source in this active EL0 root.
+    // IRQs are masked in this handler and no other CPU edits these mappings.
+    let slot = unsafe { (source as *const u64).read() };
+    authority(index, slot, CapRights::READ)?;
+    let task = &TASKS[index];
+    if !task.pending.lock().take() {
+        task.empty.fetch_add(1, Ordering::Relaxed);
+        return Err(ErrorCode::TimedOut);
+    }
+    // A zeroed wire buffer contains no implicit Rust struct padding or
+    // supervisor memory. Only the notification kind and index are meaningful.
+    let mut event = [0u8; size_of::<WaitEvent>()];
+    let kind = core::mem::offset_of!(WaitEvent, kind);
+    event[kind..kind + 8].copy_from_slice(&WAIT_NOTIFICATION.to_le_bytes());
+    // SAFETY: All destination pages were validated writable at EL0 before
+    // consuming the event, with no intervening mapping or root changes.
+    unsafe { core::ptr::copy_nonoverlapping(event.as_ptr(), dest as *mut u8, event.len()) };
+    task.deliveries.fetch_add(1, Ordering::Relaxed);
+    Ok(())
 }
 
 fn user_timer_irq(frame: &mut UserFrame) {
@@ -220,7 +269,10 @@ extern "C" fn boot_el0_dispatch(frame: &mut UserFrame, irq: u64) {
 
     let index = ACTIVE.load(Ordering::Relaxed);
     frame.gpr[0] = match SyscallNumber::from(frame.gpr[8]) {
-        SyscallNumber::Invoke => invoke_cap(index, frame.gpr[0], frame.gpr[1]) as u64,
+        SyscallNumber::Invoke => invoke_cap(index, frame.gpr[0], frame.gpr[1])
+            .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64()),
+        SyscallNumber::WaitAnyUntil => poll_notification(index, &frame.gpr)
+            .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64()),
         SyscallNumber::DebugPutChar => match u8::try_from(frame.gpr[0]) {
             Ok(byte) if byte.is_ascii_graphic() || byte == b' ' => {
                 let _ = Serial.write_char(char::from(byte));
@@ -277,10 +329,12 @@ pub(super) fn verify_el0(image: &InitialImage) {
     TEXT_END.store(image.executable.end, Ordering::Relaxed);
     for (index, task) in TASKS.iter().enumerate() {
         assert_eq!(launch(image, index, 0), status(PROCESS_EXITED, 0));
-        assert!(task.pending.swap(false, Ordering::Relaxed));
-        assert!(!TASKS[1 - index].pending.load(Ordering::Relaxed));
-        assert_eq!(task.signals.load(Ordering::Relaxed), 1);
-        assert_eq!(task.rights.load(Ordering::Relaxed), 1);
+        assert_eq!(*task.pending.lock(), NotificationState::EMPTY);
+        assert_eq!(*TASKS[1 - index].pending.lock(), NotificationState::EMPTY);
+        assert_eq!(task.signals.load(Ordering::Relaxed), 2);
+        assert_eq!(task.deliveries.load(Ordering::Relaxed), 1);
+        assert_eq!(task.empty.load(Ordering::Relaxed), 1);
+        assert_eq!(task.rights.load(Ordering::Relaxed), 2);
         assert_eq!(task.invalid.load(Ordering::Relaxed), 2);
         assert_eq!(task.unknown.load(Ordering::Relaxed), 1);
     }
@@ -288,6 +342,7 @@ pub(super) fn verify_el0(image: &InitialImage) {
         Serial,
         "\nruzt-aarch64: native ELF verified data, denied rights and returned through SVC"
     );
+    let _ = writeln!(Serial, "ruzt-aarch64: shared notification coalesced once; bad buffers and rights preserved pending state");
     for index in [0, 1, 0] {
         // Re-enter the bootstrap-owned address space to verify the task's
         // own previous write persisted despite switching away and back.

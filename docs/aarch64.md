@@ -40,7 +40,13 @@ an invalid slot, and the slot assigned to its peer. Switching between roots
 preserves each fixture's own write at the common virtual address. The
 fixtures use `SVC #0` (`x8` number, `x0` result), verify an unknown syscall
 returns `NotImplemented`, and return to EL1 from both exit and a separate EL0
-breakpoint.
+breakpoint. Notification polling uses the same one-bit pending state and
+rights checks as x86-64. The ARM path supports only a one-source
+`WaitAnyUntil` with deadline zero and no capability receive window. It
+validates both user buffers before consuming the event, returns a freshly
+encoded native `WaitEvent`, and reports an empty event as `TimedOut`. Two
+signals coalesce into one event; the previously granted slots are not live
+after task exit.
 
 The virtual timer also interrupts a CPU-bound ELF in EL0, saves its frame,
 switches to its peer's root, and restores the interrupted task. The fixture
@@ -59,8 +65,8 @@ No scheduler work or TLB shootdown runs on the secondary.
 
 This is a two-task preemption proof on the boot CPU using static tables and
 an early RAM carve, not the shared reclaiming allocator or process scheduler. General process creation/reclamation,
-rendezvous IPC, relocations, TLS, and SPI routing are not implemented on
-AArch64. PSCI powers off the guest cleanly.
+blocking notification waits, endpoint rendezvous, relocations, TLS, and
+SPI routing are not implemented on AArch64. PSCI powers off the guest cleanly.
 
 ## Verify
 

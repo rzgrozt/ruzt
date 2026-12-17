@@ -276,6 +276,21 @@ pub(super) fn select_task(index: Option<usize>, image: &InitialImage) {
     }
 }
 
+/// Check each user page before copying the bounded bootstrap syscall data.
+pub(super) fn user_buffer<const WRITE: bool>(address: u64, bytes: usize) -> Option<usize> {
+    let start = usize::try_from(address).ok()?;
+    let end = start.checked_add(bytes.checked_sub(1)?)?;
+    if start == 0 || !start.is_multiple_of(8) {
+        return None;
+    }
+    let first = start & !(PAGE - 1);
+    let last = end & !(PAGE - 1);
+    (first..=last)
+        .step_by(PAGE)
+        .all(mapped::<WRITE, true>)
+        .then_some(start)
+}
+
 fn check_early_map(image: &InitialImage) {
     let text = (&raw const __text_start).addr();
     let ro = (&raw const __ro_start).addr();

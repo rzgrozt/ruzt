@@ -104,6 +104,7 @@ fn run_guest(qemu: &OsStr, target_dir: &Path, target: &str, package: &Path, cpus
         "ruzt-aarch64: GICv3 delivered and rearmed the virtual timer twice",
         "ruzt-aarch64: two EL1 stacks resumed both continuations",
         "ruzt-aarch64: native ELF verified data, denied rights and returned through SVC",
+        "ruzt-aarch64: shared notification coalesced once; bad buffers and rights preserved pending state",
         "ruzt-aarch64: two TTBR0 roots kept same-VA pages and grants isolated",
         "ruzt-aarch64: native ELF synchronous fault contained in EL1",
         "\nAB\nruzt-aarch64: EL0 timer preempted one ELF, ran its peer, and restored the saved task",

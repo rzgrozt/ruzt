@@ -9,7 +9,7 @@ fn main() {
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 mod native {
     use core::arch::asm;
-    use ruzt_abi::{CapOp, ErrorCode, SyscallNumber};
+    use ruzt_abi::{CapOp, ErrorCode, SyscallNumber, WaitEvent, WAIT_NOTIFICATION};
 
     static mut INITIALIZED: u64 = 0x4658_a50c_51ae_4218;
     static mut ZEROED: u64 = 0;
@@ -44,7 +44,9 @@ mod native {
             // SAFETY: This BSS object belongs to the currently selected
             // user image. The prior launch wrote its own slot number here.
             let previous = unsafe { (&raw mut ZEROED).read_volatile() };
-            exit(u64::from(previous != signal))
+            let expired = call(SyscallNumber::Invoke as u64, signal, CapOp::Signal as u64)
+                == ErrorCode::InvalidCap as u64;
+            exit(u64::from(previous != signal || !expired))
         }
         if mode != 0 {
             exit(9);
@@ -78,9 +80,39 @@ mod native {
         {
             exit(10)
         }
-        if call(SyscallNumber::Invoke as u64, signal, CapOp::Signal as u64) != ErrorCode::Ok as u64
+        for _ in 0..2 {
+            if call(SyscallNumber::Invoke as u64, signal, CapOp::Signal as u64)
+                != ErrorCode::Ok as u64
+            {
+                exit(5)
+            }
+        }
+        let mut event = WaitEvent::default();
+        let dest = (&raw mut event) as u64;
+        let read = (&raw const read_only) as u64;
+        let write = (&raw const signal) as u64;
+        if call_args(SyscallNumber::WaitAnyUntil as u64, 0, 1, dest) != ErrorCode::BadMessage as u64
+            || call_args(SyscallNumber::WaitAnyUntil as u64, read, 1, 0)
+                != ErrorCode::BadMessage as u64
+            || call_args(SyscallNumber::WaitAnyUntil as u64, write, 1, dest)
+                != ErrorCode::CapRightsViolation as u64
         {
-            exit(5)
+            exit(14)
+        }
+        if event.kind != 0
+            || event.index != 0
+            || call_args(SyscallNumber::WaitAnyUntil as u64, read, 2, dest)
+                != ErrorCode::NotImplemented as u64
+        {
+            exit(16)
+        }
+        if call_args(SyscallNumber::WaitAnyUntil as u64, read, 1, dest) != ErrorCode::Ok as u64
+            || event.kind != WAIT_NOTIFICATION
+            || event.index != 0
+            || call_args(SyscallNumber::WaitAnyUntil as u64, read, 1, dest)
+                != ErrorCode::TimedOut as u64
+        {
+            exit(15)
         }
         if call(0xffff, 0, 0) != ErrorCode::NotImplemented as u64 {
             exit(6)
@@ -127,16 +159,21 @@ mod native {
     }
 
     fn call(number: u64, arg0: u64, arg1: u64) -> u64 {
+        call_args(number, arg0, arg1, 0)
+    }
+
+    fn call_args(number: u64, arg0: u64, arg1: u64, arg2: u64) -> u64 {
         let result: u64;
         // SAFETY: The native EL0 ABI passes scalar arguments in x0..x5 and
-        // the operation in x8; this probe passes no user pointers.
+        // the operation in x8. The optional polling arguments point to
+        // the caller's initialized, live source list and output buffer.
         unsafe {
             asm!(
                 "svc #0",
                 in("x8") number,
                 inlateout("x0") arg0 => result,
                 in("x1") arg1,
-                in("x2") 0u64,
+                in("x2") arg2,
                 in("x3") 0u64,
                 in("x4") 0u64,
                 in("x5") 0u64,
