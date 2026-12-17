@@ -1393,7 +1393,13 @@ fn with_guest_artifacts_profile<T>(
     let status = build.status().expect("Failed to build kernel");
     assert!(status.success(), "Kernel build failed: {status}");
 
-    let kernel = if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole) {
+    let kernel = if matches!(
+        services,
+        Services::SealedVolumeConsole
+            | Services::SealedNormalVolumeConsole
+            | Services::TpmUnsealVolumeConsole
+            | Services::TpmRemountVolumeConsole
+    ) {
         // The combined debug ELF archive is large enough to stop SeaBIOS
         // before serial. Strip only private fixture copies; the measured
         // boot still covers every loaded instruction and all runtime bytes.
@@ -1404,7 +1410,7 @@ fn with_guest_artifacts_profile<T>(
             std::fs::copy(executable_dir.join(executable), &copy)
                 .expect("copy only fixture executable");
             assert!(Command::new("strip").arg("--strip-debug").arg(copy).status()
-                .expect("GNU strip for TPM fixture").success());
+                .expect("GNU strip for sealed storage fixture").success());
         }
         payload.join("ruzt-kernel")
     } else {

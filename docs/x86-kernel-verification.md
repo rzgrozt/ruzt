@@ -5,7 +5,7 @@ the kernel verification target. A framebuffer screenshot or a service smoke
 test is not a claim of desktop support or physical-machine compatibility.
 
 Run the suite from a fresh checkout with the pinned Rust toolchain, QEMU,
-SeaBIOS, 4 MiB OVMF, GNU tar, and GNU timeout:
+SeaBIOS, 4 MiB OVMF, GNU binutils (strip), tar, and timeout:
 
 ```sh
 tools/verify-x86-kernel.sh
