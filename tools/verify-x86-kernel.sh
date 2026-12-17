@@ -55,7 +55,7 @@ printf '\n== Host library tests ==\n'
 cargo test --locked --lib \
   -p ruzt-abi -p ruzt-cap -p ruzt-elf -p ruzt-enrollment -p ruzt-hal -p ruzt-hal-x86_64 -p ruzt-kernel \
   -p ruzt-virtio -p ruzt-fs -p ruzt-fs-protocol -p ruzt-volume \
-  -p ruzt-seal -p ruzt-sealed-checkpoint
+  -p ruzt-seal -p ruzt-sealed-checkpoint -p rootsrv
 
 printf '\n== Image tooling tests ==\n'
 cargo test --locked -p ruzt-image
@@ -69,6 +69,10 @@ printf '\n== Bare-metal userspace and storage libraries without fixture features
   -p virtioblkd -p virtiogpud -p virtioinputd -p trustd -p unlockd)
 cargo build --locked --target x86_64-unknown-none --lib \
   -p ruzt-seal -p ruzt-sealed-checkpoint -p ruzt-enrollment
+
+printf '\n== Authorized encrypted supervisor and filesrv, without fixture features ==\n'
+(cd servers && cargo build --locked --target x86_64-unknown-none -p rootsrv -p filesrv \
+  --features rootsrv/authorized-storage,filesrv/brokered-volume)
 
 printf '\n== BIOS, UEFI, userspace and device fixtures (disposable QEMU guests) ==\n'
 cargo test --locked -p boot-x86_64 --test boot_test -- --nocapture --test-threads="$qemu_threads"
