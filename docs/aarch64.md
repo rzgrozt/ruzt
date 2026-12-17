@@ -71,3 +71,21 @@ a host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
    devices and production deployment are outside this bootstrap.
 
 Reference: [QEMU Arm virt platform and boot memory contract](https://www.qemu.org/docs/master/system/arm/virt.html).
+
+## Shared-kernel split and regression gates
+
+Keep a single capability/IPC/process implementation. Do not enable the
+existing AArch64 mapper, IRQ or timer trait stubs by selecting an architecture
+feature: the tested bootstrap uses explicit, narrower primitives.
+
+| Existing coupling | Next architecture-neutral boundary | Before moving on |
+| --- | --- | --- |
+| `kernel/ruzt-kernel/src/main.rs` consumes the x86 bootloader API; `lib.rs` brings in ACPI, APIC, VT-d and x86 PTI unconditionally. | Keep firmware entry separate. Layer a target-selected kernel architecture module over shared boot info and a validated memory-map/physical-reservation handoff. The x86 adapter keeps its current entry and protection policy. | Same x86 BIOS/UEFI checks; real ARM QEMU entry links against the maintained kernel library, not just the bootstrap. |
+| `transaction.rs`, `sched/mod.rs`, and `ipc/wait.rs` call x86 interrupt masking, per-CPU lookup, stack/context switch and PIT time directly. The queue selection and IPC packets themselves are CPU-independent. | Pass a logical CPU ID and time into common queue, timeout and IPC lifecycle code. At the architecture edge own the interrupt guard, hardware context, timer and new-stack completion callback. Preserve the invariant that no scheduler lock is released before the outgoing context is saved. | Existing queue and timeout tests, x86 preemption and SMP/KVM tests; ARM independent blocked/runnable/retired threads with actual timer preemption. |
+| `cap/object.rs`, `process/*` and `syscall/user_mem.rs` directly depend on x86 mapper types and PCI/IRQ teardown. | Share object lifetimes, badges, slot rights and process state. Put frame map/unmap/copy/validate operations behind a process-memory interface with backend-owned root handles. Keep architecture-specific DMA/IRQ teardown behind device capability hooks; unsupported device kinds must fail before publishing authority. | ARM per-process roots, user/kernel permissions, allocator reclamation and blocking copy validation; existing x86 IPC transfers, revocation and remapping still pass. |
+| `elf.rs` selects x86 machine type, relocations and CET notes. The stock runtime emits `int 0x80`. | Share bounded segment and stack validation and keep machine type, relocation rules and hardening-note policy architecture-specific. Add an AArch64 runtime SVC adapter for the same `SyscallArgs` semantics, not a Linux ABI. | Two separately loaded ARM EL0 processes exchange a scoped native IPC notification and frame, unprivileged faults are reaped, forged grants are rejected. |
+
+Do this in reviewable commits: first put the x86 implementation behind each
+new boundary without changing behavior; then add its AArch64 implementation
+with a real guest regression. Do not report a shared-core seam, a host test,
+or the static EL0 smoke as satisfying ARM process, SMP or device parity.
