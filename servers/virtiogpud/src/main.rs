@@ -24,6 +24,9 @@ fn deadline() -> u64 {
 }
 
 fn wait_for_irq(deadline: u64) -> Result<(), Error> {
+    if syscall::monotonic_ns().map_err(|_| Error::Transport)? >= deadline {
+        return Err(Error::Failed);
+    }
     match ruzt_ipc::wait_any_until(&[IRQ], deadline) {
         Ok(_) => ruzt_driver_sdk::acknowledge_irq(IRQ).map_err(|_| Error::Transport),
         Err(_) => Err(Error::Failed),

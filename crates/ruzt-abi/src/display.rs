@@ -95,3 +95,49 @@ pub fn geometry(width: u32, height: u32) -> IpcMessage {
     m.data[4..8].copy_from_slice(&height.to_le_bytes());
     m
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn region_transport_rejects_oversized_or_ambiguous_payloads() {
+        let r = Region {
+            x: 8,
+            y: 17,
+            width: 32,
+            height: 32,
+        };
+        assert_eq!(r.bytes(), Some(FRAME_BYTES));
+        assert_eq!(Region::decode(&r.message()), Some(r));
+        for r in [
+            Region { width: 0, ..r },
+            Region { height: 33, ..r },
+            Region {
+                height: u32::MAX,
+                ..r
+            },
+        ] {
+            assert_eq!(Region::decode(&r.message()), None);
+        }
+        for m in [
+            IpcMessage {
+                flags: 1,
+                ..r.message()
+            },
+            IpcMessage {
+                length: 15,
+                ..r.message()
+            },
+            IpcMessage {
+                cap_count: 1,
+                ..r.message()
+            },
+            IpcMessage {
+                label: PRESENT,
+                ..r.message()
+            },
+        ] {
+            assert_eq!(Region::decode(&m), None);
+        }
+    }
+}
