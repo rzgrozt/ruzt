@@ -6,7 +6,7 @@ PHDRS {
   data PT_LOAD FLAGS(6);
 }
 SECTIONS {
-  . = 0x40080000;
+  . = 0x40100000;
   __text_start = .;
   .text ALIGN(4096) : {
     KEEP(*(.text.entry))

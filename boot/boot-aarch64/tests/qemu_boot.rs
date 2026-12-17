@@ -30,7 +30,7 @@ fn boots_el1_with_mmu_uart_and_returning_exception() {
         .arg(qemu)
         .args([
             "-machine",
-            "virt,secure=off,virtualization=off",
+            "virt,secure=off,virtualization=off,gic-version=3",
             "-nodefaults",
             "-cpu",
             "cortex-a57",
@@ -60,6 +60,7 @@ fn boots_el1_with_mmu_uart_and_returning_exception() {
     let mut next = serial.as_ref();
     for marker in [
         "ruzt-aarch64: entered EL1 on QEMU virt",
+        "ruzt-aarch64: FDT RAM 0x40000000..0x48000000, GICv3 redistributor at 0x80a0000, virtual timer INTID 27",
         "ruzt-aarch64: EL1 MMU active with Device PL011 and W^X image pages",
         "ruzt-aarch64: synchronous exception returned to EL1",
         "ruzt-aarch64: bootstrap complete",

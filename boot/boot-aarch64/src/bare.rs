@@ -160,10 +160,32 @@ fn check_early_map() {
     assert!(!mapped::<false, false>(RAM) && !mapped::<false, false>(UART + PAGE));
 }
 
+fn discover_platform() -> crate::fdt::Platform {
+    let image_start = (&raw const __text_start).addr();
+    let image_end = (&raw const __image_end).addr();
+    assert_eq!(image_start, RAM + 0x10_0000);
+    // SAFETY: QEMU's direct virt ELF boot places the FDT in reset RAM.
+    // The linker reserves all RAM before this EL1 artifact, and the fixture
+    // requires at least 128 MiB. The parser bounds every read by this window.
+    let fdt = unsafe { core::slice::from_raw_parts(RAM as *const u8, image_start - RAM) };
+    let platform = crate::fdt::discover(fdt).expect("invalid or unsupported QEMU virt FDT");
+    assert_eq!(platform.ram.start, RAM as u64);
+    assert!(platform.ram.end >= image_end as u64);
+    assert_eq!(platform.uart.start, UART as u64);
+    assert!(platform.uart.end >= (UART + PAGE) as u64);
+    platform
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn rust_entry() -> ! {
     init_uart();
     let _ = writeln!(Serial, "ruzt-aarch64: entered EL1 on QEMU virt");
+    let platform = discover_platform();
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: FDT RAM {:#x}..{:#x}, GICv3 redistributor at {:#x}, virtual timer INTID {}",
+        platform.ram.start, platform.ram.end, platform.gicr.start, platform.virtual_timer_intid,
+    );
     enable_identity_map();
     let sctlr: u64;
     // SAFETY: This is an EL1 status read after installing TTBR0_EL1.

@@ -5,6 +5,8 @@
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 mod bare;
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "none")))]
+mod fdt;
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
 fn main() {

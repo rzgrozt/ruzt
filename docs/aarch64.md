@@ -3,11 +3,14 @@
 The supported AArch64 milestone is a **single-CPU QEMU virt EL1 bootstrap**.
 It is not a port of the shared scheduler, ELF process loader or capability
 services. The maintained kernel for those remains x86-64. The fixed test
-platform is `cortex-a57`, one CPU, 128 MiB, and nonsecure `virt` with
+platform is `cortex-a57`, one CPU, 128 MiB, GICv3, and nonsecure `virt` with
 virtualization disabled. It loads a static ELF, not a Linux kernel Image or
 a UEFI program. The QEMU ELF layout places the FDT at the start of RAM;
-this bootstrap reserves that area by linking at `0x4008_0000` but does not
-yet parse or map the FDT.
+the bootstrap leaves a 1 MiB window before the executable at
+`0x4010_0000`. It validates the FDT header, table bounds and root-bus structure
+before selecting RAM, PL011, GICv3 and the virtual timer's PPI. It does not
+yet construct an allocator from the FDT or parse nested bus address
+translations. No in-use FDT data are needed after enabling translation.
 
 The assembly entry installs a private aligned stack and exception vectors,
 then enters freestanding Rust. Bootstrap translation maps only the text,
@@ -40,8 +43,8 @@ a host build of `boot-aarch64` is not runtime evidence. Use Rust's built-in
 1. Separate architecture-neutral capability/IPC code from x86-specific
    layout, boot, interrupt and switching code. Give the ARM bootstrap an
    architecture-specific entry in the maintained kernel rather than duplicating
-   the kernel. Read checked FDT regions for RAM, reserved areas, UART, GIC and
-   timer; reserve the loaded artifact and establish allocator-backed mappings.
+   the kernel. Extend the checked FDT discovery to normalize reserved regions,
+   reserve the loaded artifact and establish allocator-backed mappings.
 2. Implement reusable AArch64 exception frames, EL0/EL1 transitions, GICv3
    local/distributor interrupts and an architectural timer. Verify timer
    delivery, thread switching, fault containment and syscall return on one CPU.
