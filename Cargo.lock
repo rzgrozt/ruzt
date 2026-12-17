@@ -783,6 +783,9 @@ dependencies = [
 [[package]]
 name = "ruzt-fs"
 version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "ruzt-fs-client"

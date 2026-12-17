@@ -252,3 +252,67 @@ fn reject_tampered_catalog_data_checkpoint_and_unauthorized_rollback() {
         Err(Error::Authentication)
     ));
 }
+
+#[test]
+fn different_candidates_at_the_same_coordinates_cannot_be_mixed() {
+    let v = volume();
+    let (base, anchor, key) = v.into_components();
+    let mut first = Volume::mount(base.clone().crash(), anchor, key).unwrap();
+    change(first.store_mut().unwrap(), b"candidate alpha");
+    first.save().unwrap();
+    let root = first.checkpoint.live;
+    let (first_disk, first_anchor, key) = first.into_components();
+    let mut second = Volume::mount(base.crash(), anchor, key).unwrap();
+    change(second.store_mut().unwrap(), b"candidate bravo");
+    second.save().unwrap();
+    assert_eq!(second.checkpoint.live.slot, root.slot);
+    assert_eq!(second.checkpoint.live.generation, root.generation);
+    let (second_disk, _, key) = second.into_components();
+    let mut first_disk = first_disk.crash();
+    first_disk
+        .stable
+        .insert(root.data_start(), second_disk.stable[&root.data_start()]);
+    assert!(matches!(
+        Volume::mount(first_disk, first_anchor, key),
+        Err(Error::Authentication)
+    ));
+}
+
+#[test]
+fn maximum_catalog_and_fragmented_payload_survive_under_bounded_extent() {
+    let key = MasterKey::generate(&mut OsRng).unwrap();
+    let mut v = Volume::format(Disk::default(), TestAnchor::default(), key).unwrap();
+    let mut total = 0;
+    for i in 0..127 {
+        let mut name = alloc::format!("{i:04}");
+        name.extend(core::iter::repeat_n('x', 251));
+        let store = v.store_mut().unwrap();
+        let file = store.create(store.root(), &name, Kind::File).unwrap();
+        let edit = store.begin_edit(file, 1).unwrap();
+        // Saturate both the total bytes and almost all padded file slots.
+        let remaining = 512 * 1024 - total;
+        let bytes = if i < 126 { 4097 } else { remaining };
+        assert!(bytes > 0 && bytes <= 64 * 1024);
+        store
+            .edit_write(edit, 0, &alloc::vec![i as u8;bytes])
+            .unwrap();
+        total += bytes;
+        store.commit(edit).unwrap();
+    }
+    assert_eq!(total, 512 * 1024);
+    v.save().unwrap();
+    let (disk, anchor, key) = v.into_components();
+    let v = Volume::mount(disk.crash(), anchor, key).unwrap();
+    assert_eq!(
+        v.store()
+            .unwrap()
+            .committed_files()
+            .map(|(i, _)| i.bytes)
+            .sum::<u64>(),
+        total as u64
+    );
+    for (i, (info, bytes)) in v.store().unwrap().committed_files().enumerate() {
+        assert_eq!(info.id.0, i as u64 + 2);
+        assert!(bytes.iter().all(|&b| b == i as u8));
+    }
+}
