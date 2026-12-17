@@ -53,7 +53,7 @@ fn spawn() -> Result<(), ErrorCode> {
     result
 }
 
-fn next(cursor: u16) -> Result<Option<pci::Function>, ErrorCode> {
+pub(super) fn next(cursor: u16) -> Result<Option<pci::Function>, ErrorCode> {
     let mut request = IpcMessage {
         label: pci::NEXT,
         length: 2,

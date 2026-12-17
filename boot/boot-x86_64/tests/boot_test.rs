@@ -427,6 +427,7 @@ enum Services {
     ExitingConsole,
     GpuConsole,
     BlockConsole,
+    InputConsole,
     FilesystemConsole,
     VolumeConsole,
     MountedVolume,
@@ -492,6 +493,61 @@ fn test_virtio_gpu_presents_after_service_replacement() {
         [0xba, 0x78, 0x2f],
         [0, 0, 0],
     );
+}
+
+
+#[test]
+fn test_isolated_keyboard_and_pointer_deliver_after_a_driver_restart() {
+    let temp = tempfile::tempdir().expect("create input fixture");
+    let boot = build_image(temp.path(), "qemu-rootsrv-test", Services::InputConsole);
+    let serial = temp.path().join("serial.log");
+    let mut guest = start_guest_with_devices(
+        &boot,
+        &serial,
+        &[
+            "-machine",
+            "q35",
+            "-cpu",
+            "max",
+            "-device",
+            "intel-iommu,caching-mode=on,intremap=on",
+            // Pointer first: role discovery must not depend on PCI enumeration order.
+            "-device",
+            "virtio-mouse-pci,addr=5,disable-legacy=on,iommu_platform=on",
+            "-device",
+            "virtio-keyboard-pci,addr=6,disable-legacy=on,iommu_platform=on",
+        ],
+    );
+    wait_for_serial(
+        &mut guest.child,
+        &serial,
+        "rootsrv: input control attenuation, stale endpoint and restarted keyboard verified",
+        Instant::now() + BOOT_TIMEOUT,
+    );
+    let deadline = Instant::now() + ACTION_TIMEOUT;
+    for (command, marker) in [
+        (
+            "sendkey spc",
+            "native input: Key { code: 57, state: Released }",
+        ),
+        (
+            "mouse_move 11 -7",
+            "native input: Motion { dx: 11, dy: -7 }",
+        ),
+        (
+            "mouse_button 1",
+            "native input: Button { code: 272, pressed: true }",
+        ),
+        (
+            "mouse_button 0",
+            "native input: Button { code: 272, pressed: false }",
+        ),
+    ] {
+        monitor(&mut guest.child, command);
+        wait_for_serial(&mut guest.child, &serial, marker, deadline);
+    }
+    monitor(&mut guest.child, "quit");
+    assert!(guest.child.wait().unwrap().success());
 }
 
 #[test]
@@ -740,6 +796,7 @@ fn build_firmware_image(
     let programs = match services {
         Services::None => &[][..],
         Services::GpuConsole => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv", "virtiogpud"][..],
+        Services::InputConsole => &["rootsrv", "consoled", "pcid", "virtioblkd", "filesrv", "virtioinputd"][..],
         Services::FilesystemConsole => &[
             "rootsrv",
             "consoled",
@@ -795,6 +852,10 @@ fn build_firmware_image(
             Services::VolumeConsole => build.args([
                 "--features",
                 "rootsrv/qemu-volume-test,filesrv/qemu-volume-test",
+            ]),
+            Services::InputConsole => build.args([
+                "-p", "virtioinputd", "--features",
+                "rootsrv/qemu-input-test,virtioinputd/qemu-restart-test",
             ]),
             Services::FilesystemConsole => build.args([
                 "-p",

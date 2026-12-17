@@ -7,6 +7,8 @@ extern crate alloc;
 mod display_service;
 mod block_service;
 mod file_service;
+#[cfg(feature = "qemu-input-test")]
+mod input_service;
 mod pci_service;
 mod tile;
 
@@ -990,6 +992,8 @@ fn main() -> ! {
         write_line("rootsrv: framebuffer tile drawn");
     }
     write_line("rootsrv: press Space to test keyboard input");
+    #[cfg(feature = "qemu-input-test")]
+    input_service::fixture().expect("run native input fixture");
     let sources = [ROOTSRV_KEYBOARD_IRQ, ROOTSRV_CONSOLE_REPLY];
     loop {
         let count = 1 + usize::from(console_is_open);

@@ -44,6 +44,24 @@ fn supports(io: &mut PciTransport, kind: u8, code: u16) -> Result<bool, Error> {
 }
 
 fn main() -> ! {
+    #[cfg(feature = "qemu-restart-test")]
+    {
+        use ruzt_abi::{ErrorCode, PciAddress};
+        // Startup grants are directional and do not confer enumeration. Run
+        // these checks inside the unprivileged driver, not only in rootsrv.
+        assert_eq!(
+            ruzt_ipc::send(input::CONTROL, &IpcMessage::default()),
+            Err(ErrorCode::CapRightsViolation)
+        );
+        assert_eq!(
+            ruzt_ipc::wait_any_until(&[input::EVENTS], 0).unwrap_err(),
+            ErrorCode::CapRightsViolation
+        );
+        assert_eq!(
+            ruzt_driver_sdk::read_pci_config(input::DEVICE, PciAddress::from_bits(0), 0),
+            Err(ErrorCode::InvalidCap)
+        );
+    }
     let (mut io, dma) =
         open(input::DEVICE, input::MEMORY, 18, 12, 136).expect("map exclusive input device");
     let source = if supports(&mut io, 2, 0).unwrap()
