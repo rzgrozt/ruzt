@@ -22,7 +22,9 @@ through PL011 after enabling translation, verifies a designated AArch64
 `BRK` resumes from its handler, and then receives two successive one-shot
 virtual timer IRQs through GICv3. The IRQ vector saves the interrupted integer
 registers, clears the timer source before ending the interrupt, and returns
-to EL1. The guest requests clean PSCI power-off. Unexpected exceptions stop
+to EL1. Two cooperative kernel continuations switch between private stacks
+twice using the HAL's AAPCS64 soft-float switch, without a scheduler or address
+space change. The guest requests clean PSCI power-off. Unexpected exceptions stop
 with syndrome/address diagnostics where UART is reachable. This does not
 implement SPI routing, a scheduler trap frame or EL0 syscalls.
 

@@ -226,6 +226,11 @@ extern "C" fn rust_entry() -> ! {
         Serial,
         "ruzt-aarch64: GICv3 delivered and rearmed the virtual timer twice"
     );
+    crate::boot_context::verify_two_stacks();
+    let _ = writeln!(
+        Serial,
+        "ruzt-aarch64: two EL1 stacks resumed both continuations"
+    );
     let _ = writeln!(Serial, "ruzt-aarch64: bootstrap complete");
     // SAFETY: QEMU virt (nonsecure, virtualization=off) offers the PSCI
     // HVC conduit to its EL1 guest. SYSTEM_OFF takes no pointer arguments.

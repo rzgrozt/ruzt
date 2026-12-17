@@ -6,6 +6,8 @@
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 mod bare;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+mod boot_context;
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
 mod boot_irq;
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "none")))]
 mod fdt;

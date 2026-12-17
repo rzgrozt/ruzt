@@ -64,6 +64,7 @@ fn boots_el1_with_mmu_uart_and_returning_exception() {
         "ruzt-aarch64: EL1 MMU active with Device PL011 and W^X image pages",
         "ruzt-aarch64: synchronous exception returned to EL1",
         "ruzt-aarch64: GICv3 delivered and rearmed the virtual timer twice",
+        "ruzt-aarch64: two EL1 stacks resumed both continuations",
         "ruzt-aarch64: bootstrap complete",
     ] {
         let Some((_, rest)) = next.split_once(marker) else {
