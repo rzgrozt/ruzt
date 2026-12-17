@@ -43,6 +43,13 @@ pub(super) fn root_space(console_image: &'static [u8]) -> CSpace {
     rootsrv
         .provision_untyped(ROOTSRV_UNTYPED, ROOTSRV_UNTYPED_BITS)
         .expect("reserve the root server RAM budget");
+    #[cfg(feature = "unlock-memory")]
+    if let Err(error) = rootsrv.provision_untyped(ruzt_abi::ROOTSRV_UNLOCK_UNTYPED, 27) {
+        // Preserve the ordinary system on small or fragmented guests. A
+        // consumer must see a missing capability rather than a fallback key.
+        crate::serial_println!("boot: private unlock budget unavailable: {:?}", error);
+    }
+
     let program =
         object::allocate_program("consoled", console_image).expect("register console executable");
     grant(

@@ -337,7 +337,9 @@ pub(crate) fn register_address_space(root: PhysFrame) -> Result<AddressSpaceId, 
 }
 
 const PAGE_BITS: u8 = PhysFrame::SIZE.trailing_zeros() as u8;
-const MAX_UNTYPED_BITS: u8 = PAGE_BITS + 13;
+// Larger provenance regions are opt-in. Only the boot supervisor can
+// acquire them from physical RAM; retype remains bounded by the parent grant.
+const MAX_UNTYPED_BITS: u8 = PAGE_BITS + if cfg!(feature = "unlock-memory") { 15 } else { 13 };
 
 fn frame_at(base: PhysFrame, index: usize) -> PhysFrame {
     let address = base.base.as_u64() + (index as u64 * PhysFrame::SIZE as u64);

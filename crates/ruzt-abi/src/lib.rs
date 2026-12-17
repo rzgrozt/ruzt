@@ -40,6 +40,9 @@ pub const ROOTSRV_CONSOLE_NOTIFICATION: u64 = 8;
 pub const ROOTSRV_CONSOLE_FRAME: u64 = 9;
 /// RAM budget initially granted to the root process.
 pub const ROOTSRV_UNTYPED: u64 = 10;
+/// Opt-in private launch budget for a native encrypted-volume unlock worker.
+/// Only the initial supervisor receives this additional Untyped capability.
+pub const ROOTSRV_UNLOCK_UNTYPED: u64 = 60;
 /// Read authority for the console service's termination status.
 pub const ROOTSRV_CONSOLE_PROCESS: u64 = 13;
 /// Authority to launch the console executable from the boot archive.
