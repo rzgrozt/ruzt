@@ -153,9 +153,11 @@ dependencies = [
  "bootloader-boot-config",
  "libc",
  "rand_core 0.9.5",
+ "ruzt-abi",
  "ruzt-image",
  "ruzt-seal",
  "ruzt-volume",
+ "sha2",
  "tempfile",
  "zeroize",
 ]

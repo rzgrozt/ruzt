@@ -78,8 +78,14 @@ fn build(scratch: &Path, features: &str, broker: bool, unlock: Option<&Path>) ->
                 .args([
                     "-p",
                     "unlockd",
+                    "-p",
+                    "trustd",
                     "--features",
-                    "entropyprobe/qemu-unlock-broker,unlockd/fixture-pcr9",
+                    if broker {
+                        "entropyprobe/qemu-unlock-broker,unlockd/fixture-pcr9"
+                    } else {
+                        "entropyprobe/qemu-enrolled-unlock"
+                    },
                 ])
                 .env("RUZT_UNLOCK_FIXTURE", path);
         }
@@ -99,7 +105,7 @@ fn build(scratch: &Path, features: &str, broker: bool, unlock: Option<&Path>) ->
     ] {
         fs::copy(input.join(built), stage.join(name)).expect("stage private fixture program");
     }
-    if broker {
+    if broker || unlock.is_some() {
         fs::copy(input.join("trustd"), stage.join("trustd")).expect("stage measured broker");
     }
     if unlock.is_some() {
@@ -132,8 +138,10 @@ fn image(scratch: &Path, stage: &Path, uefi: bool) -> PathBuf {
         "trust-bios.img"
     });
     let kernel = stage.join("ruzt-kernel");
-    let archive = if stage.join("unlockd").is_file() {
+    let archive = if stage.join("unlockd").is_file() && stage.join("trustd").is_file() {
         &["rootsrv", "consoled", "trustd", "unlockd"][..]
+    } else if stage.join("unlockd").is_file() {
+        &["rootsrv", "consoled", "unlockd"][..]
     } else if stage.join("trustd").is_file() {
         &["rootsrv", "consoled", "trustd"][..]
     } else {
@@ -591,4 +599,44 @@ fn prepare_unlock_fixture(path: &Path) -> zeroize::Zeroizing<[u8; 32]> {
     // random platform seed is provisioned directly into swtpm, never in initrd.
     fs::write(path, image.as_ref()).unwrap();
     platform
+}
+
+#[test]
+fn q35_default_custody_requires_enrollment_and_rejects_weaker_operator_input() {
+    use ruzt_abi::trust::Enrollment;
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    use zeroize::Zeroizing;
+
+    let _serial = SERIAL_RUN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = tempfile::tempdir().unwrap();
+    let enrollment = scratch.path().join("enrollment.tmp");
+    drop(prepare_unlock_fixture(&enrollment));
+    let mut original = Zeroizing::new([0u8; 4096 + 64 + 16 + 20]);
+    fs::File::open(&enrollment)
+        .unwrap()
+        .read_exact(original.as_mut())
+        .unwrap();
+    let descriptor = Enrollment {
+        volume_id: original[8..24].try_into().unwrap(),
+        anchor_index: 0x01500020,
+        seed_handle: 0x81000020,
+        header_hash: Sha256::digest(&original[34..234]).into(),
+        anchor_policy: [7; 32], // Public format fixture; this case attaches no TPM.
+        recovery_permitted: true,
+    };
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&enrollment)
+        .unwrap()
+        .write_all(&descriptor.encode())
+        .unwrap();
+    let stage = build(scratch.path(), "unlock-memory", false, Some(&enrollment));
+    let boot = image(scratch.path(), &stage, false);
+    let marker =
+        "unlockprobe: default enrollment authorized recovery and refused missing/altered authority";
+    let serial = run(&boot, "max", false, &["-m", "768M"], marker);
+    assert!(serial.contains(marker), "{serial}");
 }

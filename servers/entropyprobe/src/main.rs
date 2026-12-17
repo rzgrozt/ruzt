@@ -6,7 +6,7 @@ use ruzt_abi::{ErrorCode, SyscallNumber, RANDOM_MAX_BYTES};
 use ruzt_runtime::syscall::{exit, random_bytes, syscall};
 #[cfg(feature = "qemu-trust-broker")]
 mod broker_probe;
-#[cfg(feature = "qemu-unlock-broker")]
+#[cfg(any(feature = "qemu-unlock-broker", feature = "qemu-enrolled-unlock"))]
 mod unlock_probe;
 
 #[no_mangle]
@@ -15,6 +15,8 @@ pub extern "C" fn _start() -> ! {
 }
 
 fn main() -> ! {
+    #[cfg(feature = "qemu-enrolled-unlock")]
+    unlock_probe::verify_default_enrollment();
     #[cfg(feature = "qemu-unlock-broker")]
     unlock_probe::verify();
     #[cfg(feature = "qemu-trust-broker")]

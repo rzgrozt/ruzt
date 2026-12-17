@@ -13,8 +13,10 @@ tempfile = "3"
 libc = "0.2"
 
 [dev-dependencies]
+ruzt-abi = { path = "../../crates/ruzt-abi" }
 rand_core = { version = "0.9", features = ["os_rng"] }
 ruzt-seal = { path = "../../crates/ruzt-seal", features = ["trusted-handoff"] }
+sha2 = { version = "0.10.9", default-features = false }
 zeroize = { version = "1.9", default-features = false }
 ruzt-image = { path = "../../tools/ruzt-image" }
 ruzt-volume = { path = "../../crates/ruzt-volume", features = ["fixture-anchor"] }
