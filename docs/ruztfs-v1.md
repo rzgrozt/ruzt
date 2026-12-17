@@ -106,3 +106,22 @@ The test does not emulate physical loss of TPM power during an NV write.
 cargo test --locked -p boot-x86_64 --test boot_test tpm_volume::test_real_tpm_anchor_rejects_a_complete_stale_encrypted_disk -- --ignored --exact
 cargo test --locked -p boot-x86_64 --test boot_test test_sealed_native_normal_unlock_uses_private_budget_without_recovery_fallback -- --exact
 ```
+
+The second swtpm test removes the embedded-master shortcut. Its PCR-policy
+simulation stores the normal factor as a persistent TPM object, and the guest
+`unlockd` obtains it with real PCR-authorized TPM2_Unseal. The full Argon2id
+profile uses 64 MiB of private pages. Only the resulting master goes in the
+one-shot frame; the worker exits before trustd acquires the locality. For the
+disposable test only, the image embeds a known test passphrase and its public
+wrapped keyring. This is not a configured operator authentication path.
+The measured BIOS fixture still does not assert secure boot by a signed EFI
+loader, and is not included in the default storage launch configuration.
+
+```sh
+cargo test --locked -p boot-x86_64 --test boot_test tpm_volume::test_real_tpm_unseal_opens_native_files_and_refuses_disk_rollback -- --ignored --exact
+```
+
+The combined fixture additionally needs the host `strip` command to remove
+debug symbols from private copies of its BIOS boot payload. All loaded
+instructions and data remain in the archive measured by the guest. The
+trusted PCR policy is then enrolled against that exact archive.

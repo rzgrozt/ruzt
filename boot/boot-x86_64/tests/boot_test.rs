@@ -1210,7 +1210,22 @@ fn build_firmware_image(
     assert!(status.success(), "Kernel build failed: {status}");
 
     let disk_image = temp.join("ruzt-test.img");
-    let kernel = debug_dir.join("ruzt-kernel");
+    let kernel = if matches!(services, Services::TpmUnsealVolumeConsole) {
+        // The combined debug ELF archive is large enough to stop SeaBIOS
+        // before serial. Strip only private fixture copies; the measured
+        // boot still covers every loaded instruction and all runtime bytes.
+        let payload = temp.join("measured-stripped-payload");
+        std::fs::create_dir_all(&payload).expect("create private fixture payload");
+        for executable in std::iter::once("ruzt-kernel").chain(programs.iter().copied()) {
+            let copy = payload.join(executable);
+            std::fs::copy(debug_dir.join(executable), &copy).expect("copy only fixture executable");
+            assert!(Command::new("strip").arg("--strip-debug").arg(copy).status()
+                .expect("GNU strip for TPM fixture").success());
+        }
+        payload.join("ruzt-kernel")
+    } else {
+        debug_dir.join("ruzt-kernel")
+    };
     if uefi {
         boot_x86_64::create_uefi_image(&disk_image, &kernel, &programs)
     } else {

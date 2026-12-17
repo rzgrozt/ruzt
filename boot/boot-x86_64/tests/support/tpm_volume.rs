@@ -205,6 +205,10 @@ impl Fixture {
                     "unseal.ctx",
                 ],
             );
+            // Loading saved contexts may occupy the few hardware transient
+            // slots. Drop live copies before restoring the saved sealed object
+            // for EvictControl, rather than relying on a resource manager.
+            self.tool("tpm2_flushcontext", &["-t"]);
             self.tool(
                 "tpm2_evictcontrol",
                 &[
