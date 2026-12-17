@@ -43,7 +43,7 @@ fn test_tpm_remount_reauthenticates_and_reads_back_ambiguous_success() {
         "-device",
         "tpm-tis,tpmdev=tpm0",
     ];
-    let (initrd, pcr) = {
+    let observed = {
         let _tpm = fixture.start(false);
         let log = temp.path().join("enrollment.log");
         let mut guest = start_guest_with_devices(&boot, &log, &devices);
@@ -53,9 +53,13 @@ fn test_tpm_remount_reauthenticates_and_reads_back_ambiguous_success() {
             "TPM fixture: GetRandom and measured initrd PCR9 verified",
             Instant::now() + BOOT_TIMEOUT,
         );
-        measurements(&serial)
+        measurements(&serial, false)
     };
-    fixture.enroll(&initrd, &pcr, &initial, Some(&unlock[80..112]));
+    let policy = Policy {
+        observed,
+        preflight_events: None,
+    };
+    fixture.enroll(&policy, &initial, Some(&unlock[80..112]));
     {
         let _tpm = fixture.start(false);
         let log = temp.path().join("remount.log");
@@ -68,7 +72,9 @@ fn test_tpm_remount_reauthenticates_and_reads_back_ambiguous_success() {
             marker,
             Instant::now() + BOOT_TIMEOUT,
         );
-        assert_eq!(measurements(&serial), (initrd.clone(), pcr.clone()));
+        let current = measurements(&serial, false);
+        assert_eq!(current.initrd, policy.observed.initrd);
+        assert_eq!(current.values, policy.observed.values);
         assert_markers(&serial,&[
             "unlockd process created, entering user mode...",
             "user process unlockd terminated: exit status 0",
@@ -94,6 +100,6 @@ fn test_tpm_remount_reauthenticates_and_reads_back_ambiguous_success() {
             Instant::now() + ACTION_TIMEOUT,
         );
     }
-    let anchor = fixture.commitment(&initrd, &pcr);
+    let anchor = fixture.commitment(&policy);
     sealed::verify_tpm_remount(&image, &unlock, &anchor);
 }
