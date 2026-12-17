@@ -992,6 +992,7 @@ fn main() -> ! {
     }
     let mut inputs = input_service::Inputs::start();
     let mut input_probe = input_service::Probe::default();
+    let mut ps2_first = false;
     write_line("rootsrv: press Space to test keyboard input");
     #[cfg(feature = "qemu-input-test")]
     inputs.verify().expect("run native input fixture");
@@ -1015,17 +1016,19 @@ fn main() -> ! {
             count += 1;
             index
         });
-        let ps2_index = count;
-        sources[count] = ROOTSRV_KEYBOARD_IRQ;
-        count += 1;
-        let input_base = count;
         let mut native = [0; input_service::MAX];
         let native_count = inputs.sources(&mut native);
-        sources[count..count + native_count].copy_from_slice(&native[..native_count]);
-        count += native_count;
+        // Give each device a chance when IRQ1 and the typed endpoints are
+        // busy simultaneously. Lifecycle work remains higher priority.
+        let ps2_index = if ps2_first { count } else { count + native_count };
+        let input_base = count + usize::from(ps2_first);
+        sources[ps2_index] = ROOTSRV_KEYBOARD_IRQ;
+        sources[input_base..input_base + native_count].copy_from_slice(&native[..native_count]);
+        count += 1 + native_count;
         let event = ruzt_ipc::wait_any(&sources[..count]).expect("wait for supervised events");
         let index = event.index as usize;
-        if index >= input_base {
+        if (input_base..input_base + native_count).contains(&index) {
+            ps2_first = true;
             if let Some((source, ev)) = inputs.handle(index - input_base, event) {
                 input_probe.accept(source, ev, &mut tile);
                 #[cfg(feature = "qemu-input-test")]
@@ -1058,6 +1061,7 @@ fn main() -> ! {
             WAIT_ENDPOINT_CLOSED if console_index == Some(index) => console_is_open = false,
             WAIT_MESSAGE if console_index == Some(index) => {}
             WAIT_IRQ if index == ps2_index => {
+                ps2_first = false;
                 let scancode = ruzt_driver_sdk::read_port_u8(ROOTSRV_KEYBOARD_DATA)
                     .expect("read PS/2 keyboard data");
                 ruzt_driver_sdk::acknowledge_irq(ROOTSRV_KEYBOARD_IRQ)
