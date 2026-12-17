@@ -562,7 +562,9 @@ fn copy_frame(args: &SyscallArgs) -> Result<(), ErrorCode> {
     .ok_or(ErrorCode::BadMessage)?
     .as_u64()
         + offset as u64;
-    let mut scratch = [0u8; ruzt_abi::FRAME_BYTES];
+    // Private custody frames may carry passphrases or volume keys; do not
+    // retain their bytes in the syscall stack after either direction returns.
+    let mut scratch = zeroize::Zeroizing::new([0u8; ruzt_abi::FRAME_BYTES]);
     let scratch = &mut scratch[..bytes];
     if writable {
         // Validate and copy every source page before changing the frame.
