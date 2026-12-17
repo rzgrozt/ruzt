@@ -294,7 +294,10 @@ mod tests {
         let _ = a.allocate().expect("first");
         assert!(a.allocate_contiguous(usize::MAX).is_none());
         let _ = a.allocate().expect("second");
-        assert!(a.allocate().is_none(), "third allocate should fail (only 2 frames)");
+        assert!(
+            a.allocate().is_none(),
+            "third allocate should fail (only 2 frames)"
+        );
     }
 
     #[test]
@@ -309,7 +312,9 @@ mod tests {
         let mut a = BitmapAllocator::new();
         a.init(&info);
 
-        let base = a.allocate_contiguous(2).expect("should allocate 2 contiguous frames");
+        let base = a
+            .allocate_contiguous(2)
+            .expect("should allocate 2 contiguous frames");
         assert_eq!(base.base.as_u64(), 0x0010_0000);
     }
 

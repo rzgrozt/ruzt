@@ -80,7 +80,11 @@ const MAX_CAPABILITIES: usize = 8192;
 impl DerivationTree {
     fn install(&mut self, node: Node) -> Result<CapabilityId, ErrorCode> {
         if self.nodes.len() >= MAX_CAPABILITIES
-            || self.nodes.values().filter(|entry| entry.owner == node.owner).count()
+            || self
+                .nodes
+                .values()
+                .filter(|entry| entry.owner == node.owner)
+                .count()
                 >= CAPS_PER_SPACE
         {
             return Err(ErrorCode::NoMemory);
@@ -600,7 +604,13 @@ impl CSpace {
                 return Err(ErrorCode::InvalidCap);
             }
             let (object, irq_num) = object::allocate_gsi(gsi, flags)?;
-            Ok((object, CapType::Irq { irq_num, id: object.0 }))
+            Ok((
+                object,
+                CapType::Irq {
+                    irq_num,
+                    id: object.0,
+                },
+            ))
         })
     }
 
@@ -630,7 +640,13 @@ impl CSpace {
                 return Err(ErrorCode::InvalidCap);
             };
             let (object, irq_num) = object::allocate_pci_irq(KObjectId(device), vector)?;
-            Ok((object, CapType::Irq { irq_num, id: object.0 }))
+            Ok((
+                object,
+                CapType::Irq {
+                    irq_num,
+                    id: object.0,
+                },
+            ))
         })
     }
 
@@ -696,7 +712,9 @@ impl CSpace {
         let locality = object::allocate_tpm_locality()?;
         let slot = CapSlot {
             cap_type: CapType::Mmio(locality.0),
-            rights: CapRights::READ.union(CapRights::WRITE).union(CapRights::GRANT),
+            rights: CapRights::READ
+                .union(CapRights::WRITE)
+                .union(CapRights::GRANT),
             badge: 0,
         };
         let result = self.install(ruzt_abi::trust::BOOT_TPM_LOCALITY, slot, Some(locality));
@@ -1103,11 +1121,14 @@ mod tests {
         let _state = crate::isolated_kernel_state();
         let mut space = CSpace::new(2);
         space
-            .insert(0, CapSlot {
-                cap_type: CapType::BootPrograms,
-                rights: CapRights::READ,
-                badge: 0,
-            })
+            .insert(
+                0,
+                CapSlot {
+                    cap_type: CapType::BootPrograms,
+                    rights: CapRights::READ,
+                    badge: 0,
+                },
+            )
             .unwrap();
         let endpoint = endpoint(&mut space, 1);
         assert_eq!(

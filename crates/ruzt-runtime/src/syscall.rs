@@ -48,17 +48,7 @@ pub fn debug_putchar(byte: u8) {
     // SAFETY: [Category 13 - Library contract] `DebugPutChar` accepts one byte
     // by value and dereferences no user pointers; every remaining argument is
     // zero, so this call satisfies the operation-specific kernel contract.
-    let _ = unsafe {
-        syscall(
-            SyscallNumber::DebugPutChar,
-            u64::from(byte),
-            0,
-            0,
-            0,
-            0,
-            0,
-        )
-    };
+    let _ = unsafe { syscall(SyscallNumber::DebugPutChar, u64::from(byte), 0, 0, 0, 0, 0) };
 }
 
 /// Read the current monotonic time in nanoseconds since boot.

@@ -46,13 +46,13 @@ pub mod cpu;
 pub mod gdt;
 pub mod irq;
 pub mod mapper;
-pub mod pic;
 pub mod pci;
+pub mod pic;
 pub mod startup;
-pub mod vtd;
 pub mod time;
 pub mod timer;
 pub mod tlb;
+pub mod vtd;
 
 /// Initialise the x86_64 HAL from the raw bootloader hand-off.
 ///

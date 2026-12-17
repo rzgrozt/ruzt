@@ -65,13 +65,11 @@ const fn patch_u64(mut bytes: [u8; ELF_LEN], offset: usize, value: u64) -> [u8; 
 }
 
 static VALID_ELF: [u8; ELF_LEN] = valid_elf();
-static WRITE_EXEC_ELF: [u8; ELF_LEN] =
-    patch_u32(valid_elf(), PROGRAM_HEADER_OFFSET + 4, 7);
+static WRITE_EXEC_ELF: [u8; ELF_LEN] = patch_u32(valid_elf(), PROGRAM_HEADER_OFFSET + 4, 7);
 static FILE_LARGER_THAN_MEMORY_ELF: [u8; ELF_LEN] =
     patch_u64(valid_elf(), PROGRAM_HEADER_OFFSET + 32, 0x1001);
 static OUT_OF_BOUNDS_PH_TABLE_ELF: [u8; ELF_LEN] = patch_u64(valid_elf(), 32, u64::MAX);
-static NON_EXEC_ENTRY_ELF: [u8; ELF_LEN] =
-    patch_u32(valid_elf(), PROGRAM_HEADER_OFFSET + 4, 4);
+static NON_EXEC_ENTRY_ELF: [u8; ELF_LEN] = patch_u32(valid_elf(), PROGRAM_HEADER_OFFSET + 4, 4);
 static BAD_MAGIC: [u8; 64] = [0; 64];
 
 #[test]
@@ -82,8 +80,8 @@ fn requires_a_complete_linked_ibt_property() {
     bytes[64..68].copy_from_slice(&0x6474_e553u32.to_le_bytes());
     bytes[96..104].copy_from_slice(&32u64.to_le_bytes());
     bytes[120..].copy_from_slice(&[
-        4, 0, 0, 0, 16, 0, 0, 0, 5, 0, 0, 0, b'G', b'N', b'U', 0,
-        2, 0, 0, 0xc0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+        4, 0, 0, 0, 16, 0, 0, 0, 5, 0, 0, 0, b'G', b'N', b'U', 0, 2, 0, 0, 0xc0, 4, 0, 0, 0, 1, 0,
+        0, 0, 0, 0, 0, 0,
     ]);
     assert!(super::has_kernel_ibt(&bytes));
     assert!(!super::has_kernel_ibt(&bytes[..151]));

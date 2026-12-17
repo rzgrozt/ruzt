@@ -8,10 +8,10 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-pub mod pci;
 pub mod block;
 pub mod display;
 pub mod input;
+pub mod pci;
 pub mod trust;
 
 /// x86_64 `syscall` instruction trap number.

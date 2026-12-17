@@ -3,20 +3,29 @@
 
 extern crate alloc;
 
-mod display_service;
-mod block_service;
 #[cfg(feature = "authorized-storage")]
-#[cfg_attr(not(feature = "qemu-strict-storage-test"), allow(dead_code, reason = "requires an explicit verified operator flow, never the default boot"))]
+#[cfg_attr(
+    not(feature = "qemu-strict-storage-test"),
+    allow(
+        dead_code,
+        reason = "requires an explicit verified operator flow, never the default boot"
+    )
+)]
 mod authorized_mount;
-#[cfg(all(feature = "qemu-sealed-brokered-test", not(feature = "qemu-strict-storage-test")))]
+mod block_service;
+#[cfg(all(
+    feature = "qemu-sealed-brokered-test",
+    not(feature = "qemu-strict-storage-test")
+))]
 mod broker_fixture;
-#[cfg(feature = "qemu-strict-storage-test")]
-mod strict_storage_fixture;
+mod display_service;
 mod file_service;
 mod input_service;
 mod pci_service;
 #[cfg(feature = "qemu-fp-peer-test")]
 mod qemu_fp_peer;
+#[cfg(feature = "qemu-strict-storage-test")]
+mod strict_storage_fixture;
 mod tile;
 
 use ruzt_abi::{
@@ -134,15 +143,24 @@ fn greet_via_console() -> Result<(), ErrorCode> {
 
     #[cfg(feature = "qemu-notification-test")]
     {
-        assert_eq!(ruzt_ipc::wait_any_until(&[ROOTSRV_CONSOLE_NOTIFICATION], 0), Err(ErrorCode::TimedOut));
-        ruzt_ipc::send(ROOTSRV_CONSOLE_REQUEST, &IpcMessage {
-            label: console::CHECK_BLOCKING_NOTIFICATION,
-            ..IpcMessage::default()
-        })?;
+        assert_eq!(
+            ruzt_ipc::wait_any_until(&[ROOTSRV_CONSOLE_NOTIFICATION], 0),
+            Err(ErrorCode::TimedOut)
+        );
+        ruzt_ipc::send(
+            ROOTSRV_CONSOLE_REQUEST,
+            &IpcMessage {
+                label: console::CHECK_BLOCKING_NOTIFICATION,
+                ..IpcMessage::default()
+            },
+        )?;
         ruzt_ipc::wait(ROOTSRV_CONSOLE_NOTIFICATION)?;
         ruzt_ipc::recv(ROOTSRV_CONSOLE_REPLY, &mut reply)?;
         assert_eq!(reply.label, console::BLOCKING_NOTIFICATION_CHECKED);
-        assert_eq!(ruzt_ipc::wait_any_until(&[ROOTSRV_CONSOLE_NOTIFICATION], 0), Err(ErrorCode::TimedOut));
+        assert_eq!(
+            ruzt_ipc::wait_any_until(&[ROOTSRV_CONSOLE_NOTIFICATION], 0),
+            Err(ErrorCode::TimedOut)
+        );
         write_line("rootsrv: blocked notification waiter resumed once with no pending duplicate");
     }
 
@@ -225,7 +243,10 @@ fn check_ipc_badges() -> Result<(), ErrorCode> {
     const MOVED: u64 = 7;
     let rights = CapRights::WRITE.union(CapRights::GRANT);
     ruzt_ipc::mint(ROOTSRV_CONSOLE_REQUEST, PARENT, rights, 0x44)?;
-    assert_eq!(ruzt_ipc::mint(PARENT, COPY, CapRights::WRITE, 0x55), Err(ErrorCode::CapRightsViolation));
+    assert_eq!(
+        ruzt_ipc::mint(PARENT, COPY, CapRights::WRITE, 0x55),
+        Err(ErrorCode::CapRightsViolation)
+    );
     ruzt_ipc::mint(PARENT, COPY, CapRights::WRITE, 0x44)?;
     ruzt_ipc::move_cap(COPY, MOVED)?;
     // The server's receive capability has a different badge (0x77). The
@@ -239,13 +260,22 @@ fn check_ipc_badges() -> Result<(), ErrorCode> {
         ruzt_ipc::send(endpoint, &request)?;
         let mut reply = IpcMessage::default();
         ruzt_ipc::recv(ROOTSRV_CONSOLE_REPLY, &mut reply)?;
-        assert_eq!((reply.label, reply.length, reply.cap_count), (console::BADGE_CHECKED, 8, 0));
-        assert_eq!(u64::from_le_bytes(reply.data[..8].try_into().unwrap()), expected);
+        assert_eq!(
+            (reply.label, reply.length, reply.cap_count),
+            (console::BADGE_CHECKED, 8, 0)
+        );
+        assert_eq!(
+            u64::from_le_bytes(reply.data[..8].try_into().unwrap()),
+            expected
+        );
         // The console deliberately supplies a forged field in the reply.
         assert_eq!(reply.sender_badge, 0);
     }
     ruzt_ipc::revoke(PARENT)?;
-    assert_eq!(ruzt_ipc::send(MOVED, &IpcMessage::default()), Err(ErrorCode::InvalidCap));
+    assert_eq!(
+        ruzt_ipc::send(MOVED, &IpcMessage::default()),
+        Err(ErrorCode::InvalidCap)
+    );
     ruzt_ipc::delete(PARENT)?;
     write_line("rootsrv: IPC authenticated sender badges and rejected forged identity");
     Ok(())
@@ -298,7 +328,11 @@ fn start_console() {
             CapTransferSlot {
                 cptr: REQUEST_ENDPOINT,
                 rights: CapRights::READ,
-                badge: if cfg!(feature = "qemu-ipc-badge-test") { 0x77 } else { 0 },
+                badge: if cfg!(feature = "qemu-ipc-badge-test") {
+                    0x77
+                } else {
+                    0
+                },
             },
             CapTransferSlot {
                 cptr: REPLY_ENDPOINT,
@@ -418,8 +452,12 @@ fn check_boot_programs() {
 
 fn run_console() -> bool {
     ruzt_ipc::delete(ROOTSRV_CONSOLE_PROGRAM).expect("replace bootstrap console program");
-    ruzt_ipc::open_boot_program(ruzt_abi::ROOTSRV_BOOT_PROGRAMS, "consoled", ROOTSRV_CONSOLE_PROGRAM)
-        .expect("resolve launch program from boot archive");
+    ruzt_ipc::open_boot_program(
+        ruzt_abi::ROOTSRV_BOOT_PROGRAMS,
+        "consoled",
+        ROOTSRV_CONSOLE_PROGRAM,
+    )
+    .expect("resolve launch program from boot archive");
     ruzt_ipc::split_untyped(ROOTSRV_UNTYPED, PROGRAM_BUDGET, PROGRAM_BUDGET_BITS)
         .expect("reserve console address-space memory");
     ruzt_ipc::split_untyped(ROOTSRV_UNTYPED, SESSION_BUDGET, SERVICE_BUDGET_BITS + 1)
@@ -560,7 +598,9 @@ fn check_pci_mmio() -> Result<(), ErrorCode> {
     const BAR: u64 = 34;
     const SPARE: u64 = 35;
     const WINDOW: u64 = 0x5200_0000;
-    let Some(address) = pci_service::find(EDU_ID)? else { return Ok(()) };
+    let Some(address) = pci_service::find(EDU_ID)? else {
+        return Ok(());
+    };
     assert_eq!(read_pci_config(ROOTSRV_PCI_CONTROL, address, 0)?, EDU_ID);
     assert_eq!(
         read_pci_config(ROOTSRV_UNTYPED, address, 0),
@@ -740,7 +780,10 @@ fn check_pci_msi(device: u64, bar: u64, address: PciAddress) -> Result<(), Error
     allocate_dma_buffer(ROOTSRV_UNTYPED, BUFFER, 12)?;
     bind_dma(device, BUFFER, DMA_READ)?;
     let intx = read_pci_config(ROOTSRV_PCI_CONTROL, address, 4)? & INTX_DISABLE;
-    assert_eq!(claim_msi(ROOTSRV_IRQ_CONTROL, IRQ), Err(ErrorCode::InvalidCap));
+    assert_eq!(
+        claim_msi(ROOTSRV_IRQ_CONTROL, IRQ),
+        Err(ErrorCode::InvalidCap)
+    );
     ruzt_ipc::mint(device, SPARE, CapRights::READ, 0)?;
     assert_eq!(claim_msi(SPARE, IRQ), Err(ErrorCode::CapRightsViolation));
     ruzt_ipc::delete(SPARE)?;
@@ -749,19 +792,28 @@ fn check_pci_msi(device: u64, bar: u64, address: PciAddress) -> Result<(), Error
     exercise_pci_irq(IRQ, bar, true)?;
     assert_eq!(bind_irq(IRQ), Err(ErrorCode::SlotOccupied));
     assert_eq!(claim_msi(device, SPARE), Err(ErrorCode::SlotOccupied));
-    assert_eq!(read_pci_config(ROOTSRV_PCI_CONTROL, address, 4)? & INTX_DISABLE, INTX_DISABLE);
+    assert_eq!(
+        read_pci_config(ROOTSRV_PCI_CONTROL, address, 4)? & INTX_DISABLE,
+        INTX_DISABLE
+    );
     ruzt_ipc::revoke(IRQ)?;
     check_pci_irq_revoked()?;
     bind_irq(IRQ)?;
     ruzt_ipc::delete(IRQ)?;
-    assert_eq!(read_pci_config(ROOTSRV_PCI_CONTROL, address, 4)? & INTX_DISABLE, intx);
+    assert_eq!(
+        read_pci_config(ROOTSRV_PCI_CONTROL, address, 4)? & INTX_DISABLE,
+        intx
+    );
 
     claim_msi(device, SPARE)?;
     exercise_pci_irq(SPARE, bar, true)?;
     ruzt_ipc::revoke(device)?;
     assert_eq!(bind_irq(SPARE), Err(ErrorCode::InvalidCap));
     check_pci_irq_revoked()?;
-    assert_eq!(read_pci_config(ROOTSRV_PCI_CONTROL, address, 4)? & INTX_DISABLE, intx);
+    assert_eq!(
+        read_pci_config(ROOTSRV_PCI_CONTROL, address, 4)? & INTX_DISABLE,
+        intx
+    );
     unbind_dma(device)?;
     ruzt_ipc::delete(BUFFER)?;
     write_line("rootsrv: PCI MSI delivered, coalesced, revoked and reclaimed");
@@ -781,7 +833,11 @@ fn exercise_pci_irq(irq: u64, bar: u64, message: bool) -> Result<(), ErrorCode> 
     }
     let rights = CapRights::READ.union(CapRights::WRITE);
     for (slot, cptr) in request.caps.iter_mut().zip([irq, bar]) {
-        *slot = CapTransferSlot { cptr, rights, badge: 0 };
+        *slot = CapTransferSlot {
+            cptr,
+            rights,
+            badge: 0,
+        };
     }
     ruzt_ipc::send(ROOTSRV_CONSOLE_REQUEST, &request)?;
     let mut response = IpcMessage::default();
@@ -822,7 +878,10 @@ fn check_pci_msix() -> Result<(), ErrorCode> {
         return Ok(());
     }
     claim_pci_device(ROOTSRV_PCI_CONTROL, DEVICE, address)?;
-    assert_eq!(open_pci_bar(DEVICE, SPARE, 1, 0, 1), Err(ErrorCode::CapRightsViolation));
+    assert_eq!(
+        open_pci_bar(DEVICE, SPARE, 1, 0, 1),
+        Err(ErrorCode::CapRightsViolation)
+    );
     open_pci_bar(DEVICE, SPARE, 2, 0, 1)?;
     ruzt_ipc::delete(SPARE)?;
     allocate_dma_buffer(ROOTSRV_UNTYPED, BUFFER, 12)?;
@@ -842,7 +901,11 @@ fn check_pci_msix() -> Result<(), ErrorCode> {
     };
     let rights = CapRights::READ.union(CapRights::WRITE);
     for (slot, cptr) in request.caps.iter_mut().zip([IRQ0, IRQ1]) {
-        *slot = CapTransferSlot { cptr, rights, badge: 0 };
+        *slot = CapTransferSlot {
+            cptr,
+            rights,
+            badge: 0,
+        };
     }
     ruzt_ipc::send(ROOTSRV_CONSOLE_REQUEST, &request)?;
     let mut response = IpcMessage::default();
@@ -856,7 +919,10 @@ fn check_pci_msix() -> Result<(), ErrorCode> {
     ruzt_ipc::revoke(DEVICE)?;
     assert_eq!(read(capability)? & ENABLE, 0);
     assert_eq!(bind_irq(SPARE), Err(ErrorCode::InvalidCap));
-    let request = IpcMessage { label: console::CHECK_PCI_MSIX_REVOKED, ..IpcMessage::default() };
+    let request = IpcMessage {
+        label: console::CHECK_PCI_MSIX_REVOKED,
+        ..IpcMessage::default()
+    };
     ruzt_ipc::send(ROOTSRV_CONSOLE_REQUEST, &request)?;
     ruzt_ipc::recv(ROOTSRV_CONSOLE_REPLY, &mut response)?;
     assert_eq!(response.label, console::PCI_IRQ_CHECKED);
@@ -871,7 +937,7 @@ fn check_pci_msix() -> Result<(), ErrorCode> {
 
 fn check_pci_dma(device: u64, bar: u64, address: PciAddress) -> Result<(), ErrorCode> {
     use ruzt_driver_sdk::{
-        allocate_dma_buffer, bind_dma, map_dma_buffer, read_pci_config, read_device_config,
+        allocate_dma_buffer, bind_dma, map_dma_buffer, read_device_config, read_pci_config,
         unmap_dma_buffer, DMA_WRITE,
     };
     const BUDGET: u64 = 36;
@@ -993,14 +1059,20 @@ fn main() -> ! {
     block_service::start().expect("start native block service");
     #[cfg(not(feature = "qemu-sealed-volume-test"))]
     file_service::start().expect("start native filesystem service");
-    #[cfg(all(feature = "qemu-sealed-volume-test", not(feature = "qemu-sealed-brokered-test")))]
+    #[cfg(all(
+        feature = "qemu-sealed-volume-test",
+        not(feature = "qemu-sealed-brokered-test")
+    ))]
     if file_service::start().is_err() {
         write_line("rootsrv: sealed fixture refused startup; no root granted");
     }
     #[cfg(not(feature = "qemu-gpu-test"))]
     let mut gpu = display_service::start_normal();
 
-    #[cfg(all(feature = "qemu-sealed-brokered-test", not(feature = "qemu-strict-storage-test")))]
+    #[cfg(all(
+        feature = "qemu-sealed-brokered-test",
+        not(feature = "qemu-strict-storage-test")
+    ))]
     if broker_fixture::start().is_err() {
         write_line("rootsrv: encrypted filesrv refused TPM-backed startup; no root granted");
     }
@@ -1041,7 +1113,10 @@ fn main() -> ! {
     #[cfg(feature = "qemu-input-test")]
     inputs.verify().expect("run native input fixture");
     #[cfg(feature = "dev-volume")]
-    let mut monitor_filesystem = !cfg!(any(feature = "qemu-sealed-volume-test", feature = "authorized-storage"));
+    let mut monitor_filesystem = !cfg!(any(
+        feature = "qemu-sealed-volume-test",
+        feature = "authorized-storage"
+    ));
     #[cfg(feature = "dev-volume")]
     let mut recovery_available = true;
     loop {
@@ -1071,7 +1146,11 @@ fn main() -> ! {
         let native_count = inputs.sources(&mut native);
         // Give each device a chance when IRQ1 and the typed endpoints are
         // busy simultaneously. Lifecycle work remains higher priority.
-        let ps2_index = if ps2_first { count } else { count + native_count };
+        let ps2_index = if ps2_first {
+            count
+        } else {
+            count + native_count
+        };
         let input_base = count + usize::from(ps2_first);
         sources[ps2_index] = ROOTSRV_KEYBOARD_IRQ;
         sources[input_base..input_base + native_count].copy_from_slice(&native[..native_count]);
@@ -1110,7 +1189,10 @@ fn main() -> ! {
                     monitor_filesystem = false;
                     write_line("rootsrv: native filesystem offline; no further retries this boot");
                 } else {
-                    #[cfg(all(feature = "qemu-remount-test", not(feature = "qemu-sealed-volume-test")))]
+                    #[cfg(all(
+                        feature = "qemu-remount-test",
+                        not(feature = "qemu-sealed-volume-test")
+                    ))]
                     file_service::stop_replacement().expect("stop the test replacement");
                 }
             }

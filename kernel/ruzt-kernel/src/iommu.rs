@@ -100,9 +100,10 @@ pub(crate) fn permits_pci_handoff(address: PciAddress) -> bool {
 pub(crate) fn permits_msi(address: PciAddress) -> bool {
     CONTROLLER.get().is_some_and(|controller| {
         controller.protects_requester(address)
-            && controller.interrupts.as_ref().is_some_and(|topology| {
-                !topology.ioapics.contains(&Some(address.bits()))
-            })
+            && controller
+                .interrupts
+                .as_ref()
+                .is_some_and(|topology| !topology.ioapics.contains(&Some(address.bits())))
     })
 }
 

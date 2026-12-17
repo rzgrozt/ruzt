@@ -70,7 +70,9 @@ fn main() -> ! {
             #[cfg(feature = "qemu-notification-test")]
             (console::CHECK_BLOCKING_NOTIFICATION, 0) if request.length == 0 => {
                 ruzt_runtime::syscall::monotonic_ns()
-                    .and_then(|now| ruzt_runtime::syscall::sleep_until(now.saturating_add(40_000_000)))
+                    .and_then(|now| {
+                        ruzt_runtime::syscall::sleep_until(now.saturating_add(40_000_000))
+                    })
                     .and_then(|()| ruzt_ipc::signal(console::RECEIVED_NOTIFICATION))
                     .map(|()| console::BLOCKING_NOTIFICATION_CHECKED)
             }
@@ -85,9 +87,13 @@ fn main() -> ! {
             (console::CHECK_DMA, 3) => dma::check(&request),
             (console::CHECK_DMA_REVOKED, 0) => dma::check_revoked().map(|()| console::DMA_CHECKED),
             #[cfg(feature = "qemu-pci-intx-test")]
-            (console::CHECK_PCI_IRQ, 2) => check_pci_irq(&request).map(|()| console::PCI_IRQ_CHECKED),
+            (console::CHECK_PCI_IRQ, 2) => {
+                check_pci_irq(&request).map(|()| console::PCI_IRQ_CHECKED)
+            }
             #[cfg(feature = "qemu-pci-intx-test")]
-            (console::CHECK_PCI_MSIX, 2) => check_pci_msix(&request).map(|()| console::PCI_IRQ_CHECKED),
+            (console::CHECK_PCI_MSIX, 2) => {
+                check_pci_msix(&request).map(|()| console::PCI_IRQ_CHECKED)
+            }
             #[cfg(feature = "qemu-pci-intx-test")]
             (console::CHECK_PCI_MSIX_REVOKED, 0) => {
                 for slot in [console::RECEIVED_NOTIFICATION, console::RECEIVED_FRAME] {

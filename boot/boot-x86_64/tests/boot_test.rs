@@ -190,9 +190,13 @@ fn test_uefi_boots_user_services_with_a_randomized_kernel() {
             "{serial}"
         );
         if isolated {
-            assert!(serial.lines().any(|line| {
-                line.starts_with("SMP device IRQ ") && line.contains(" delivered to a user task on CPU ")
-            }), "No device IRQ crossed to a user task on another CPU:\n{serial}");
+            assert!(
+                serial.lines().any(|line| {
+                    line.starts_with("SMP device IRQ ")
+                        && line.contains(" delivered to a user task on CPU ")
+                }),
+                "No device IRQ crossed to a user task on another CPU:\n{serial}"
+            );
             assert_markers(
                 &serial,
                 &[
@@ -329,9 +333,11 @@ fn test_x86_native_notification_blocks_and_resumes_exactly_once() {
         "rootsrv thread waiting for keyboard IRQ",
         Instant::now() + BOOT_TIMEOUT,
     );
-    let blocked = serial.find("kernel: native notification waiter entered blocking path")
+    let blocked = serial
+        .find("kernel: native notification waiter entered blocking path")
         .expect("kernel must take the blocking branch");
-    let wake = serial.find("rootsrv: blocked notification waiter resumed once with no pending duplicate")
+    let wake = serial
+        .find("rootsrv: blocked notification waiter resumed once with no pending duplicate")
         .expect("waiter must resume exactly once");
     assert!(blocked < wake);
     monitor(&mut vm.child, "quit");
@@ -400,11 +406,8 @@ fn verify_user_fp_migration(require_kvm_cet: bool) {
             &disk,
             &serial_path,
             &[
-                "-machine", "q35",
-                "-accel", "kvm",
-                "-cpu", "host",
-                "-smp", "4",
-                &first, &code_arg, &second, &vars_arg,
+                "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-smp", "4", &first, &code_arg,
+                &second, &vars_arg,
             ],
         )
     } else {
@@ -744,9 +747,16 @@ fn verify_gpu_replacement(uefi: bool) {
     let disk = build_firmware_image(temp.path(), "qemu-rootsrv-test", Services::GpuConsole, uefi);
     let serial_path = temp.path().join("serial.log");
     let mut devices = vec![
-        "-machine", "q35", "-cpu", "max", "-vga", "std",
-        "-device", "intel-iommu,caching-mode=on,intremap=on",
-        "-device", "virtio-gpu-pci,id=ruztgpu,addr=5,disable-legacy=on,iommu_platform=on,xres=640,yres=480",
+        "-machine",
+        "q35",
+        "-cpu",
+        "max",
+        "-vga",
+        "std",
+        "-device",
+        "intel-iommu,caching-mode=on,intremap=on",
+        "-device",
+        "virtio-gpu-pci,id=ruztgpu,addr=5,disable-legacy=on,iommu_platform=on,xres=640,yres=480",
     ];
     let firmware = uefi.then(|| {
         let (code, vars) = ovmf_firmware();
@@ -805,7 +815,6 @@ fn verify_gpu_replacement(uefi: bool) {
     );
 }
 
-
 #[test]
 fn test_normal_input_routes_native_devices_and_preserves_ps2_fallback() {
     let temp = tempfile::tempdir().expect("create ordinary input test");
@@ -821,7 +830,12 @@ fn test_normal_input_routes_native_devices_and_preserves_ps2_fallback() {
             base.extend(drives.iter().map(String::as_str));
         }
         let mut native = base.clone();
-        native.extend(["-device", boot_x86_64::IOMMU_DEVICE, "-device", boot_x86_64::GPU_DEVICE]);
+        native.extend([
+            "-device",
+            boot_x86_64::IOMMU_DEVICE,
+            "-device",
+            boot_x86_64::GPU_DEVICE,
+        ]);
         for device in boot_x86_64::INPUT_DEVICES {
             native.extend(["-device", device]);
         }
@@ -995,25 +1009,49 @@ fn test_virtio_block_persists_flushed_writes_across_guests() {
     let data_path = temp.path().join("disposable-data.img");
     let mut data = std::fs::File::create(&data_path).expect("create disposable data disk");
     data.set_len(16 * 1024 * 1024).unwrap();
-    let pattern: Vec<u8> = (0..4096).map(|index| (index as u8).wrapping_mul(31).wrapping_add(17)).collect();
+    let pattern: Vec<u8> = (0..4096)
+        .map(|index| (index as u8).wrapping_mul(31).wrapping_add(17))
+        .collect();
     data.seek(SeekFrom::Start(16 * 512)).unwrap();
     data.write_all(&pattern).unwrap();
     data.sync_all().unwrap();
     drop(data);
-    let drive = format!("if=none,id=native,format=raw,cache=writeback,file={}", data_path.display());
-    let devices = ["-machine", "q35", "-cpu", "max", "-device", "intel-iommu,caching-mode=on,intremap=on",
-        "-drive", &drive, "-device", "virtio-blk-pci,drive=native,addr=5,disable-legacy=on,iommu_platform=on"];
+    let drive = format!(
+        "if=none,id=native,format=raw,cache=writeback,file={}",
+        data_path.display()
+    );
+    let devices = [
+        "-machine",
+        "q35",
+        "-cpu",
+        "max",
+        "-device",
+        "intel-iommu,caching-mode=on,intremap=on",
+        "-drive",
+        &drive,
+        "-device",
+        "virtio-blk-pci,drive=native,addr=5,disable-legacy=on,iommu_platform=on",
+    ];
     for generation in 0..3 {
         let read_only_drive = format!("{drive},readonly=on");
         let mut devices = devices;
-        if generation == 2 { devices[7] = &read_only_drive; }
+        if generation == 2 {
+            devices[7] = &read_only_drive;
+        }
         let serial_path = temp.path().join(format!("block-{generation}.log"));
         {
             let mut guest = start_guest_with_devices(&boot, &serial_path, &devices);
             let completion = if generation == 2 {
                 "rootsrv: block driver restart reclaimed DMA and memory and read persisted data"
-            } else { "rootsrv: in-flight block write exit recovered without replaying the write" };
-            let serial = wait_for_serial(&mut guest.child, &serial_path, completion, Instant::now() + BOOT_TIMEOUT);
+            } else {
+                "rootsrv: in-flight block write exit recovered without replaying the write"
+            };
+            let serial = wait_for_serial(
+                &mut guest.child,
+                &serial_path,
+                completion,
+                Instant::now() + BOOT_TIMEOUT,
+            );
             assert_markers(&serial, &[
                 "rootsrv: isolated VirtIO block service ready",
                 "rootsrv: block service restarted with fresh endpoints",
@@ -1033,7 +1071,9 @@ fn test_virtio_block_persists_flushed_writes_across_guests() {
         disk.seek(SeekFrom::Start(16 * 512)).unwrap();
         disk.read_exact(&mut actual).unwrap();
         let tag = if generation == 0 { 0xa5 } else { 0 };
-        for (index, byte) in actual.iter().enumerate() { assert_eq!(*byte, pattern[index] ^ tag); }
+        for (index, byte) in actual.iter().enumerate() {
+            assert_eq!(*byte, pattern[index] ^ tag);
+        }
     }
 }
 
@@ -1270,16 +1310,22 @@ fn build_firmware_image_profile(
     uefi: bool,
     release: bool,
 ) -> PathBuf {
-    with_guest_artifacts_profile(temp, kernel_feature, services, release, |_, kernel, programs| {
-        let disk_image = temp.join("ruzt-test.img");
-        if uefi {
-            boot_x86_64::create_uefi_image(&disk_image, kernel, programs)
-        } else {
-            boot_x86_64::create_image(&disk_image, kernel, programs)
-        }
-        .expect("Failed to create disk image");
-        disk_image
-    })
+    with_guest_artifacts_profile(
+        temp,
+        kernel_feature,
+        services,
+        release,
+        |_, kernel, programs| {
+            let disk_image = temp.join("ruzt-test.img");
+            if uefi {
+                boot_x86_64::create_uefi_image(&disk_image, kernel, programs)
+            } else {
+                boot_x86_64::create_image(&disk_image, kernel, programs)
+            }
+            .expect("Failed to create disk image");
+            disk_image
+        },
+    )
 }
 
 // Keep a shared target locked through final archive/image creation.
@@ -1302,14 +1348,17 @@ fn with_guest_artifacts_profile<T>(
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let kernel_dir = workspace.join("kernel/ruzt-kernel");
     let shared = std::env::var_os("RUZT_QEMU_BUILD_CACHE").map(PathBuf::from);
-    let _build_slot = shared
-        .as_ref()
-        .map(|_| IMAGE_BUILD_SLOT.lock().unwrap_or_else(PoisonError::into_inner));
+    let _build_slot = shared.as_ref().map(|_| {
+        IMAGE_BUILD_SLOT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    });
     let build_dir = shared.unwrap_or_else(|| temp.join("target"));
     assert!(build_dir.is_absolute(), "QEMU build cache must be absolute");
-    let executable_dir = build_dir
-        .join("x86_64-unknown-none")
-        .join(if release { "release" } else { "debug" });
+    let executable_dir =
+        build_dir
+            .join("x86_64-unknown-none")
+            .join(if release { "release" } else { "debug" });
 
     let mut programs = Vec::new();
     if !matches!(services, Services::None) {
@@ -1317,14 +1366,36 @@ fn with_guest_artifacts_profile<T>(
         if matches!(services, Services::FilesystemConsole) {
             programs.push("fsprobe");
         }
-        if matches!(services, Services::TpmSealedVolumeConsole | Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole | Services::TpmSignedVolumeConsole | Services::TpmStrictSignedVolumeConsole | Services::TpmStrictReentryVolumeConsole) {
+        if matches!(
+            services,
+            Services::TpmSealedVolumeConsole
+                | Services::TpmUnsealVolumeConsole
+                | Services::TpmRemountVolumeConsole
+                | Services::TpmSignedVolumeConsole
+                | Services::TpmStrictSignedVolumeConsole
+                | Services::TpmStrictReentryVolumeConsole
+        ) {
             programs.push("trustd");
         }
-        if matches!(services, Services::TpmUnsealVolumeConsole | Services::TpmRemountVolumeConsole | Services::TpmSignedVolumeConsole | Services::TpmStrictSignedVolumeConsole | Services::TpmStrictReentryVolumeConsole) {
+        if matches!(
+            services,
+            Services::TpmUnsealVolumeConsole
+                | Services::TpmRemountVolumeConsole
+                | Services::TpmSignedVolumeConsole
+                | Services::TpmStrictSignedVolumeConsole
+                | Services::TpmStrictReentryVolumeConsole
+        ) {
             programs.push("unlockd");
         }
         let mut build = Command::new(env!("CARGO"));
-        build.args(["build", "--locked", "--target", "x86_64-unknown-none", "--target-dir"])
+        build
+            .args([
+                "build",
+                "--locked",
+                "--target",
+                "x86_64-unknown-none",
+                "--target-dir",
+            ])
             .arg(&build_dir)
             .current_dir(workspace.join("servers"));
         if release {
@@ -1450,8 +1521,12 @@ fn with_guest_artifacts_profile<T>(
             let copy = payload.join(executable);
             std::fs::copy(executable_dir.join(executable), &copy)
                 .expect("copy only fixture executable");
-            assert!(Command::new("strip").arg("--strip-debug").arg(copy).status()
-                .expect("GNU strip for sealed storage fixture").success());
+            assert!(Command::new("strip")
+                .arg("--strip-debug")
+                .arg(copy)
+                .status()
+                .expect("GNU strip for sealed storage fixture")
+                .success());
         }
         payload.join("ruzt-kernel")
     } else {
@@ -1505,14 +1580,22 @@ fn start_guest(disk_image: &Path, serial_path: &Path) -> Guest {
 
 fn start_guest_with_devices(disk_image: &Path, serial_path: &Path, devices: &[&str]) -> Guest {
     let mut command = Command::new("timeout");
-    command.arg(GUEST_TIMEOUT.as_secs().to_string()).arg("qemu-system-x86_64");
+    command
+        .arg(GUEST_TIMEOUT.as_secs().to_string())
+        .arg("qemu-system-x86_64");
     launch_guest(command, disk_image, serial_path, devices)
 }
 
-fn launch_guest(mut command: Command, disk_image: &Path, serial_path: &Path, devices: &[&str]) -> Guest {
+fn launch_guest(
+    mut command: Command,
+    disk_image: &Path,
+    serial_path: &Path,
+    devices: &[&str],
+) -> Guest {
     let slot = qemu_slot();
     Guest {
-        child: command.arg("-drive")
+        child: command
+            .arg("-drive")
             .arg(format!("format=raw,file={}", disk_image.display()))
             .arg("-serial")
             .arg(format!("file:{}", serial_path.display()))
@@ -1561,7 +1644,10 @@ fn assert_tile_color(vm: &mut Child, path: &Path, color: [u8; 3], deadline: Inst
         if let Ok(image) = std::fs::read(path) {
             if let Some(screenshot) = ppm::Screenshot::parse(&image) {
                 let (width, height) = screenshot.dimensions();
-                assert!(width >= 40 && height >= 40, "Unexpected screenshot size: {width}x{height}");
+                assert!(
+                    width >= 40 && height >= 40,
+                    "Unexpected screenshot size: {width}x{height}"
+                );
                 assert!(
                     screenshot.region_is(width - 29, 27, 3, 3, color),
                     "Incorrect 3x3 tile region in {path}, expected {color:?}",
@@ -1620,7 +1706,12 @@ fn test_ruztfs_reopens_committed_document_across_guests() {
         {
             // Keep a direct handle to this fixture's QEMU process so termination
             // cannot target a timeout wrapper, another guest or the host.
-            let mut guest = launch_guest(Command::new("qemu-system-x86_64"), &boot, &serial_path, &devices);
+            let mut guest = launch_guest(
+                Command::new("qemu-system-x86_64"),
+                &boot,
+                &serial_path,
+                &devices,
+            );
             let serial = wait_for_serial(
                 &mut guest.child,
                 &serial_path,
@@ -1645,7 +1736,10 @@ fn test_ruztfs_reopens_committed_document_across_guests() {
                     ],
                 );
                 // Do not ask the monitor to quit gracefully on this boot.
-                guest.child.kill().expect("terminate only the disposable QEMU guest");
+                guest
+                    .child
+                    .kill()
+                    .expect("terminate only the disposable QEMU guest");
                 let stopped = guest.child.wait().expect("reap the terminated guest");
                 assert!(!stopped.success());
             }
@@ -1729,10 +1823,13 @@ fn test_native_volume_mount_without_test_rpc_leaves_image_unchanged() {
             "user process filesrv terminated: exit status 26",
             Instant::now() + BOOT_TIMEOUT,
         );
-        assert_markers(&serial, &[
-            "filesrv: invalid native volume refused without modifying media",
-            "user process filesrv terminated: exit status 26",
-        ]);
+        assert_markers(
+            &serial,
+            &[
+                "filesrv: invalid native volume refused without modifying media",
+                "user process filesrv terminated: exit status 26",
+            ],
+        );
         assert!(!serial.contains("filesrv: volatile native filesystem ready"));
     }
     assert_eq!(std::fs::read(path).unwrap(), damaged);
@@ -1960,18 +2057,35 @@ fn test_sealed_native_normal_unlock_uses_private_budget_without_recovery_fallbac
     let before = std::fs::read(&image).unwrap();
     let mut wrong = materials;
     wrong[80] ^= 0xa5; // change the normal factor; the embedded recovery key stays correct
-    std::fs::write(temp.path().join("sealed-fixture-key.hex"),sealed::hex(&wrong)).unwrap();
-    let boot=build_image(temp.path(),"qemu-rootsrv-test,unlock-memory",Services::SealedNormalVolumeConsole);
+    std::fs::write(
+        temp.path().join("sealed-fixture-key.hex"),
+        sealed::hex(&wrong),
+    )
+    .unwrap();
+    let boot = build_image(
+        temp.path(),
+        "qemu-rootsrv-test,unlock-memory",
+        Services::SealedNormalVolumeConsole,
+    );
     {
-        let log=temp.path().join("normal-unlock-rejected.log");
-        let mut guest=start_guest_with_devices(&boot,&log,&devices);
-        let marker="rootsrv: sealed fixture refused startup; no root granted";
-        let text=wait_for_serial(&mut guest.child,&log,marker,Instant::now()+BOOT_TIMEOUT);
-        assert_markers(&text,&[
-            "filesrv: sealed volume authentication/provisioning failed; no fallback", marker,
-        ]);
+        let log = temp.path().join("normal-unlock-rejected.log");
+        let mut guest = start_guest_with_devices(&boot, &log, &devices);
+        let marker = "rootsrv: sealed fixture refused startup; no root granted";
+        let text = wait_for_serial(
+            &mut guest.child,
+            &log,
+            marker,
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        assert_markers(
+            &text,
+            &[
+                "filesrv: sealed volume authentication/provisioning failed; no fallback",
+                marker,
+            ],
+        );
         assert!(!text.contains("encrypted native volume mounted"));
         assert!(!text.contains("volatile native filesystem ready"));
     }
-    assert_eq!(std::fs::read(image).unwrap(),before);
+    assert_eq!(std::fs::read(image).unwrap(), before);
 }

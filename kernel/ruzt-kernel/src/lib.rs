@@ -5,22 +5,37 @@
 #![cfg_attr(all(target_arch = "x86_64", not(test)), feature(alloc_error_handler))]
 #![cfg_attr(target_arch = "x86_64", feature(allocator_api))]
 
-
 //! Ruzt microkernel.
 
 #[cfg(all(target_arch = "x86_64", not(feature = "arch-x86_64")))]
 compile_error!("the x86-64 Ruzt kernel requires arch-x86_64");
-#[cfg(all(target_arch = "aarch64", target_os = "none", not(feature = "arch-aarch64")))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_os = "none",
+    not(feature = "arch-aarch64")
+))]
 compile_error!("the AArch64 Ruzt kernel requires arch-aarch64");
-#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_os = "none"))))]
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_os = "none")
+)))]
 compile_error!("no Ruzt kernel backend for this target");
 
-#[cfg(any(test, all(target_arch = "aarch64", target_os = "none", feature = "arch-aarch64")))]
-#[allow(unsafe_code, reason = "the ARM architecture backend owns its register and memory interfaces")]
+#[cfg(any(
+    test,
+    all(target_arch = "aarch64", target_os = "none", feature = "arch-aarch64")
+))]
+#[allow(
+    unsafe_code,
+    reason = "the ARM architecture backend owns its register and memory interfaces"
+)]
 #[path = "arch_aarch64/mod.rs"]
 pub mod aarch64;
 
-#[cfg(any(test, all(target_arch = "aarch64", target_os = "none", feature = "arch-aarch64")))]
+#[cfg(any(
+    test,
+    all(target_arch = "aarch64", target_os = "none", feature = "arch-aarch64")
+))]
 mod boot_memory;
 
 #[cfg(target_arch = "x86_64")]
@@ -29,53 +44,53 @@ extern crate alloc;
 extern crate std;
 
 #[cfg(target_arch = "x86_64")]
-mod boot_screen;
-#[cfg(target_arch = "x86_64")]
-pub mod cet;
-#[cfg(target_arch = "x86_64")]
 mod acpi;
 #[cfg(target_arch = "x86_64")]
 mod apic;
 #[cfg(target_arch = "x86_64")]
+mod boot_screen;
+#[cfg(target_arch = "x86_64")]
+pub mod cap;
+#[cfg(target_arch = "x86_64")]
+pub mod cet;
+#[cfg(target_arch = "x86_64")]
+pub mod elf;
+#[cfg(target_arch = "x86_64")]
+pub mod exceptions;
+#[cfg(target_arch = "x86_64")]
 mod iommu;
+#[cfg(target_arch = "x86_64")]
+pub mod ipc;
 #[cfg(target_arch = "x86_64")]
 mod irq;
 #[cfg(target_arch = "x86_64")]
+pub mod keyboard;
+#[cfg(target_arch = "x86_64")]
+pub mod mm;
+#[cfg(target_arch = "x86_64")]
 mod pci;
-#[cfg(target_arch = "x86_64")]
-mod smp;
-#[cfg(target_arch = "x86_64")]
-mod transaction;
-#[cfg(feature = "qemu-tpm-test")]
-#[cfg(target_arch = "x86_64")]
-mod tpm_fixture;
 #[cfg(feature = "platform-tpm")]
 #[cfg(target_arch = "x86_64")]
 mod platform_tpm;
 #[cfg(target_arch = "x86_64")]
+pub mod process;
+#[cfg(target_arch = "x86_64")]
 mod pti;
-#[cfg(target_arch = "x86_64")]
-pub mod serial;
-#[cfg(target_arch = "x86_64")]
-pub mod vga;
-#[cfg(target_arch = "x86_64")]
-pub mod exceptions;
-#[cfg(target_arch = "x86_64")]
-pub mod mm;
 #[cfg(target_arch = "x86_64")]
 pub mod sched;
 #[cfg(target_arch = "x86_64")]
-pub mod keyboard;
+pub mod serial;
 #[cfg(target_arch = "x86_64")]
-pub mod cap;
+mod smp;
 #[cfg(target_arch = "x86_64")]
 pub mod syscall;
+#[cfg(feature = "qemu-tpm-test")]
 #[cfg(target_arch = "x86_64")]
-pub mod ipc;
+mod tpm_fixture;
 #[cfg(target_arch = "x86_64")]
-pub mod elf;
+mod transaction;
 #[cfg(target_arch = "x86_64")]
-pub mod process;
+pub mod vga;
 
 #[cfg(target_arch = "x86_64")]
 use ruzt_hal::boot::BootInfo;
@@ -116,7 +131,10 @@ pub fn main(boot_info: &'static mut BootInfo) -> ! {
     };
 
     mm::frame::init(boot_info);
-    let startup = if matches!(boot_info.firmware_tables, ruzt_hal::boot::FirmwareTables::Acpi { .. }) {
+    let startup = if matches!(
+        boot_info.firmware_tables,
+        ruzt_hal::boot::FirmwareTables::Acpi { .. }
+    ) {
         smp::reserve_startup_page()
     } else {
         None
@@ -148,7 +166,11 @@ pub fn main(boot_info: &'static mut BootInfo) -> ! {
     // SAFETY: The supervisor stacks are mapped for the single boot CPU
     // before interrupts and IDT initialization.
     unsafe {
-        ruzt_hal_x86_64::gdt::init(mm::entry_stack::top(0), mm::exception_stack::TOP, mm::entry_stack::nmi_top(0));
+        ruzt_hal_x86_64::gdt::init(
+            mm::entry_stack::top(0),
+            mm::exception_stack::TOP,
+            mm::entry_stack::nmi_top(0),
+        );
         ruzt_hal_x86_64::context::init_fp();
         ruzt_hal_x86_64::cpu::disable_global_translations();
     }
@@ -212,13 +234,18 @@ pub fn main(boot_info: &'static mut BootInfo) -> ! {
 
     if let Some(image) = boot_info.initrd {
         pti::init_entry_mappings();
-        let framebuffer = screen.map(boot_screen::BootScreen::hand_off).or(undrawn_framebuffer);
+        let framebuffer = screen
+            .map(boot_screen::BootScreen::hand_off)
+            .or(undrawn_framebuffer);
         pci::init(boot_info.memory_map, framebuffer.as_ref());
         #[cfg(feature = "qemu-vtd-test")]
         iommu::verify_unassigned_device();
         process::enqueue_initial(image, framebuffer);
     } else {
-        assert!(!cfg!(feature = "qemu-rootsrv-test"), "rootsrv is missing from the boot image");
+        assert!(
+            !cfg!(feature = "qemu-rootsrv-test"),
+            "rootsrv is missing from the boot image"
+        );
 
         sched::spawn_worker(thread_a);
         sched::spawn_worker(thread_b);
@@ -303,7 +330,9 @@ fn ipc_test_init() {
         rights: ruzt_cap::CapRights::new(),
         badge: 0,
     };
-    cspace.insert(0, slot).expect("ipc_test_init: insert endpoint failed");
+    cspace
+        .insert(0, slot)
+        .expect("ipc_test_init: insert endpoint failed");
     serial_println!("ipc_test_init: endpoint inserted at cptr 0");
 }
 
@@ -420,7 +449,9 @@ fn keyboard_echo() -> ! {
             crate::sched::yield_thread();
         }
         for _ in 0..1_000_000 {
-            unsafe { core::arch::asm!("nop"); }
+            unsafe {
+                core::arch::asm!("nop");
+            }
         }
     }
 }

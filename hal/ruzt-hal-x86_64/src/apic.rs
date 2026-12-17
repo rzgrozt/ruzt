@@ -190,7 +190,8 @@ impl LocalApic {
                 if !self.icr_idle() {
                     return false;
                 }
-                self.registers.write(ICR_DESTINATION, u32::from(destination) << 24);
+                self.registers
+                    .write(ICR_DESTINATION, u32::from(destination) << 24);
                 self.registers.write(ICR, low);
                 self.icr_idle()
             }

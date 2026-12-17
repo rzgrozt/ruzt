@@ -8,9 +8,9 @@ use core::num::NonZeroU64;
 use rand_core::TryCryptoRng;
 use zeroize::{Zeroize, Zeroizing};
 
-mod keyring;
 #[cfg(feature = "trusted-handoff")]
 mod handoff;
+mod keyring;
 #[cfg(feature = "trusted-handoff")]
 pub use handoff::AUTHORIZED_HANDOFF_BYTES;
 pub use keyring::{Header, NormalKey, RecoveryKey, ScratchBlock, HEADER_BYTES, KDF_BLOCKS};

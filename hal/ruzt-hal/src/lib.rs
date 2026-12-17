@@ -24,8 +24,12 @@ mod mock {
     // -- Mock FrameAllocator --
     struct MockAllocator;
     impl FrameAllocator for MockAllocator {
-        fn allocate(&mut self) -> Option<PhysFrame> { None }
-        fn allocate_contiguous(&mut self, _count: usize) -> Option<PhysFrame> { None }
+        fn allocate(&mut self) -> Option<PhysFrame> {
+            None
+        }
+        fn allocate_contiguous(&mut self, _count: usize) -> Option<PhysFrame> {
+            None
+        }
         fn deallocate(&mut self, _frame: PhysFrame) {}
     }
 
@@ -46,22 +50,30 @@ mod mock {
         fn unmap(&mut self, _virt: VirtAddr) -> Result<PhysFrame, MapError> {
             Err(MapError::AlreadyMapped)
         }
-        fn translate(&self, _virt: VirtAddr) -> Option<PhysAddr> { None }
+        fn translate(&self, _virt: VirtAddr) -> Option<PhysAddr> {
+            None
+        }
         fn flush(&mut self, _virt: VirtAddr) {}
         fn flush_all_smp(&mut self) {}
     }
 
     // -- Mock CpuOps --
     struct MockGuard;
-    impl Drop for MockGuard { fn drop(&mut self) {} }
+    impl Drop for MockGuard {
+        fn drop(&mut self) {}
+    }
     impl cpu::InterruptGuard for MockGuard {}
     struct MockCpu;
     impl cpu::CpuOps for MockCpu {
         type Guard = MockGuard;
-        fn cpu_id() -> u32 { 0 }
+        fn cpu_id() -> u32 {
+            0
+        }
         fn cpu_idle() {}
         fn enable_interrupts() {}
-        fn disable_interrupts() -> MockGuard { MockGuard }
+        fn disable_interrupts() -> MockGuard {
+            MockGuard
+        }
     }
 
     // -- Mock Console --
@@ -73,7 +85,9 @@ mod mock {
     // -- Mock Timer --
     struct MockTimer;
     impl time::Timer for MockTimer {
-        fn now_monotonic_ns() -> u64 { 0 }
+        fn now_monotonic_ns() -> u64 {
+            0
+        }
         fn set_oneshot_ns(_deadline_ns: u64) {}
     }
 

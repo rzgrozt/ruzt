@@ -39,8 +39,7 @@ pub unsafe fn configure(boot: &bootloader_api::BootInfo) {
 pub(crate) fn init_cpu(slot: usize) -> bool {
     // SAFETY: Each caller has installed its IDT and has interrupts disabled.
     // The linker emits the IBT AND property only for an instrumented image.
-    let features =
-        unsafe { ruzt_hal_x86_64::cet::init(INSTRUMENTED.load(Ordering::Acquire)) };
+    let features = unsafe { ruzt_hal_x86_64::cet::init(INSTRUMENTED.load(Ordering::Acquire)) };
     CPU_SHADOW_STACK[slot].store(features.user_shadow_stack, Ordering::Release);
     features.supervisor_ibt
 }
@@ -48,8 +47,8 @@ pub(crate) fn init_cpu(slot: usize) -> bool {
 pub(crate) fn finish_smp() {
     // Any registered scheduler CPU may run a user thread. Publish one
     // immutable policy after registration completes and before loading users.
-    let enabled = crate::smp::scheduler_slots()
-        .all(|slot| CPU_SHADOW_STACK[slot].load(Ordering::Acquire));
+    let enabled =
+        crate::smp::scheduler_slots().all(|slot| CPU_SHADOW_STACK[slot].load(Ordering::Acquire));
     USER_SHADOW_STACK.store(enabled, Ordering::Release);
     crate::serial_println!("x86 CET user shadow stacks enabled: {enabled}");
 }

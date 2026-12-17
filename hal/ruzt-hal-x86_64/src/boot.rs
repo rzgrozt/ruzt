@@ -9,12 +9,11 @@ use ruzt_hal::mem::PhysAddr;
 
 const MAX_REGIONS: usize = 256;
 
-static mut NORMALIZED_REGIONS: [MemoryRegion; MAX_REGIONS] =
-    [MemoryRegion {
-        start: PhysAddr::new(0),
-        end: PhysAddr::new(0),
-        kind: MemoryRegionKind::Unknown(0),
-    }; MAX_REGIONS];
+static mut NORMALIZED_REGIONS: [MemoryRegion; MAX_REGIONS] = [MemoryRegion {
+    start: PhysAddr::new(0),
+    end: PhysAddr::new(0),
+    kind: MemoryRegionKind::Unknown(0),
+}; MAX_REGIONS];
 
 static mut REGION_COUNT: usize = 0;
 static mut NORMALIZED_BOOT_INFO: MaybeUninit<BootInfo> = MaybeUninit::uninit();
@@ -120,10 +119,7 @@ pub unsafe fn normalize(raw: &'static mut bootloader_api::BootInfo) -> &'static 
     unsafe {
         NORMALIZED_BOOT_INFO.write(BootInfo {
             framebuffer,
-            memory_map: core::slice::from_raw_parts(
-                &NORMALIZED_REGIONS[0],
-                REGION_COUNT,
-            ),
+            memory_map: core::slice::from_raw_parts(&NORMALIZED_REGIONS[0], REGION_COUNT),
             firmware_tables,
             initrd,
             physical_memory_offset,
@@ -145,5 +141,3 @@ impl BootInfoSource for X86_64BootInfoSource {
         unsafe { NORMALIZED_BOOT_INFO.assume_init_ref() }
     }
 }
-
-

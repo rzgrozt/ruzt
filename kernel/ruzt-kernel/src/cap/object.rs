@@ -1,7 +1,9 @@
 //! Kernel object table — every capability references a stable entry here.
 
 use ruzt_abi::{ErrorCode, PciAddress, ProcessStatus, RetypeKind, MAX_CNODE_RADIX};
-use ruzt_cap::{AddressSpaceId, CapType, EndpointId, FrameSize, NotificationId, NotificationState, ProcessId};
+use ruzt_cap::{
+    AddressSpaceId, CapType, EndpointId, FrameSize, NotificationId, NotificationState, ProcessId,
+};
 use ruzt_hal::mem::{PhysAddr, PhysFrame};
 use ruzt_hal_x86_64::mapper::{self, UserPageFrames};
 use ruzt_hal_x86_64::pci::MemoryBar;
@@ -190,7 +192,12 @@ pub fn allocate(cap_type: CapType) -> Result<KObjectId, ErrorCode> {
 pub(crate) fn allocate_tpm_locality() -> Result<KObjectId, ErrorCode> {
     let range = crate::platform_tpm::range().ok_or(ErrorCode::NotFound)?;
     // This range is permanently firmware-reserved and cannot be issued through a PCI BAR.
-    allocate_with(|| Ok(KernelObject::Mmio { device: None, range }))
+    allocate_with(|| {
+        Ok(KernelObject::Mmio {
+            device: None,
+            range,
+        })
+    })
 }
 
 pub(crate) fn allocate_program(
@@ -245,14 +252,23 @@ pub(super) fn allocate_pci_irq(
     let Some(KernelObject::PciDevice { address, msix, .. }) = parent.object else {
         return Err(ErrorCode::InvalidCap);
     };
-    let references = parent.references.checked_add(1).ok_or(ErrorCode::NoMemory)?;
+    let references = parent
+        .references
+        .checked_add(1)
+        .ok_or(ErrorCode::NoMemory)?;
     let irq_num = match vector {
-        Some(vector) => crate::irq::reserve_msix(address, msix.ok_or(ErrorCode::NotFound)?, vector)?,
+        Some(vector) => {
+            crate::irq::reserve_msix(address, msix.ok_or(ErrorCode::NotFound)?, vector)?
+        }
         None => crate::irq::reserve_msi(address)?,
     };
     parent.references = references;
     let entry = &mut table[id.index()];
-    entry.object = Some(KernelObject::PciIrq { irq_num, device, vector });
+    entry.object = Some(KernelObject::PciIrq {
+        irq_num,
+        device,
+        vector,
+    });
     entry.generation += 1;
     Ok((id, irq_num))
 }
@@ -280,7 +296,11 @@ pub(super) fn allocate_pci_device(address: PciAddress) -> Result<KObjectId, Erro
     }
     crate::pci::prepare_physmap(&bars)?;
     let entry = &mut table[id.index()];
-    entry.object = Some(KernelObject::PciDevice { address, bars, msix });
+    entry.object = Some(KernelObject::PciDevice {
+        address,
+        bars,
+        msix,
+    });
     entry.generation += 1;
     Ok(id)
 }
@@ -316,7 +336,10 @@ pub(super) fn allocate_mmio(
         .checked_add(1)
         .ok_or(ErrorCode::NoMemory)?;
     let entry = &mut table[id.index()];
-    entry.object = Some(KernelObject::Mmio { device: Some(device), range });
+    entry.object = Some(KernelObject::Mmio {
+        device: Some(device),
+        range,
+    });
     entry.generation += 1;
     Ok(id)
 }
@@ -346,7 +369,12 @@ pub(crate) fn register_address_space(root: PhysFrame) -> Result<AddressSpaceId, 
 const PAGE_BITS: u8 = PhysFrame::SIZE.trailing_zeros() as u8;
 // Larger provenance regions are opt-in. Only the boot supervisor can
 // acquire them from physical RAM; retype remains bounded by the parent grant.
-const MAX_UNTYPED_BITS: u8 = PAGE_BITS + if cfg!(feature = "unlock-memory") { 15 } else { 13 };
+const MAX_UNTYPED_BITS: u8 = PAGE_BITS
+    + if cfg!(feature = "unlock-memory") {
+        15
+    } else {
+        13
+    };
 
 fn frame_at(base: PhysFrame, index: usize) -> PhysFrame {
     let address = base.base.as_u64() + (index as u64 * PhysFrame::SIZE as u64);
@@ -470,7 +498,9 @@ pub(super) fn retype(
             CapType::Endpoint(EndpointId(id.0)),
         ),
         RetypeKind::Notification => (
-            KernelObject::Notification { state: NotificationState::EMPTY },
+            KernelObject::Notification {
+                state: NotificationState::EMPTY,
+            },
             CapType::Notification(NotificationId(id.0)),
         ),
         RetypeKind::Untyped => (
@@ -740,7 +770,11 @@ impl ProcessExitPublisher {
         Ok((ProcessId(id.0), Self(id)))
     }
 
-    pub(crate) fn publish(self, _transaction: &crate::transaction::Transaction, status: ProcessStatus) {
+    pub(crate) fn publish(
+        self,
+        _transaction: &crate::transaction::Transaction,
+        status: ProcessStatus,
+    ) {
         update(self.0, |object| {
             let KernelObject::Process { status: stored } = object else {
                 unreachable!("exit publisher owns a process object");
@@ -773,14 +807,21 @@ fn destroy(object: KernelObject, backing: Option<UntypedAllocation>) {
         KernelObject::Irq { irq_num } => {
             crate::irq::release(irq_num);
         }
-        KernelObject::PciIrq { irq_num, device, .. } => {
+        KernelObject::PciIrq {
+            irq_num, device, ..
+        } => {
             if crate::irq::release(irq_num) {
                 release(device);
             } else {
-                crate::serial_println!("PCI device lease remains pinned after interrupt teardown failed");
+                crate::serial_println!(
+                    "PCI device lease remains pinned after interrupt teardown failed"
+                );
             }
         }
-        KernelObject::Mmio { device: Some(device), .. } => {
+        KernelObject::Mmio {
+            device: Some(device),
+            ..
+        } => {
             release(device);
         }
         _ => {}
@@ -844,7 +885,9 @@ fn kernel_object_from_cap_type(cap_type: CapType) -> Result<KernelObject, ErrorC
     match cap_type {
         CapType::Null | CapType::BootPrograms => Err(ErrorCode::InvalidCap),
         CapType::Endpoint(_) => Ok(KernelObject::Endpoint { closed: false }),
-        CapType::Notification(_) => Ok(KernelObject::Notification { state: NotificationState::EMPTY }),
+        CapType::Notification(_) => Ok(KernelObject::Notification {
+            state: NotificationState::EMPTY,
+        }),
         CapType::Thread(thread_id) => Ok(KernelObject::Thread {
             thread_id: thread_id.0 as usize,
         }),
@@ -914,7 +957,12 @@ mod tests {
         let _state = crate::isolated_kernel_state();
         let id = allocate(CapType::Notification(NotificationId(0))).unwrap();
         let obj = get(id).unwrap();
-        assert!(matches!(obj, KernelObject::Notification { state: NotificationState::EMPTY }));
+        assert!(matches!(
+            obj,
+            KernelObject::Notification {
+                state: NotificationState::EMPTY
+            }
+        ));
     }
 
     #[test]

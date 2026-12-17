@@ -161,7 +161,9 @@ impl MmioRegion {
     /// # Safety
     /// The mapping must remain live and the caller must permit the side effects.
     pub unsafe fn write_u8(&self, offset: u64, value: u8) -> Result<(), ErrorCode> {
-        if !self.writable { return Err(ErrorCode::CapRightsViolation); }
+        if !self.writable {
+            return Err(ErrorCode::CapRightsViolation);
+        }
         let address = self.register(offset, 1)?;
         // SAFETY: Bounds and write access were checked.
         unsafe { core::ptr::write_volatile(core::ptr::without_provenance_mut(address), value) };
@@ -183,7 +185,9 @@ impl MmioRegion {
     /// # Safety
     /// The mapping must remain live and the caller must permit the side effects.
     pub unsafe fn write_u16(&self, offset: u64, value: u16) -> Result<(), ErrorCode> {
-        if !self.writable { return Err(ErrorCode::CapRightsViolation); }
+        if !self.writable {
+            return Err(ErrorCode::CapRightsViolation);
+        }
         let address = self.register(offset, 2)?;
         // SAFETY: Bounds, alignment and write access were checked.
         unsafe { core::ptr::write_volatile(core::ptr::without_provenance_mut(address), value) };

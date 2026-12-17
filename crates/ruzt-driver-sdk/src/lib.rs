@@ -5,13 +5,13 @@
 use ruzt_abi::{CapOp, ErrorCode, FramebufferInfo, SyscallNumber};
 use ruzt_runtime::syscall::syscall;
 
-pub mod virtio;
 mod dma;
 mod pci;
+pub mod virtio;
 pub use dma::{allocate_dma_buffer, bind_dma, map_dma_buffer, unbind_dma, unmap_dma_buffer};
 pub use pci::{
-    claim_pci_device, map_mmio, open_pci_bar, read_device_config, read_pci_config,
-    unmap_mmio, MmioRegion,
+    claim_pci_device, map_mmio, open_pci_bar, read_device_config, read_pci_config, unmap_mmio,
+    MmioRegion,
 };
 pub use ruzt_abi::{DMA_READ, DMA_WRITE, IRQ_ACTIVE_LOW, IRQ_LEVEL_TRIGGERED};
 
@@ -55,7 +55,13 @@ pub fn unbind_irq(cap: u64) -> Result<(), ErrorCode> {
     invoke_irq(cap, CapOp::UnbindIrq, 0, 0, 0)
 }
 
-fn invoke_irq(cap: u64, operation: CapOp, arg2: u64, arg3: u64, arg4: u64) -> Result<(), ErrorCode> {
+fn invoke_irq(
+    cap: u64,
+    operation: CapOp,
+    arg2: u64,
+    arg3: u64,
+    arg4: u64,
+) -> Result<(), ErrorCode> {
     // SAFETY: This operation has no memory operands.
     let status = unsafe {
         syscall(

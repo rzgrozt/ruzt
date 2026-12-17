@@ -105,14 +105,7 @@ fn mapping_parts(
     virt: VirtAddr,
     phys: PhysFrame,
     flags: PageFlags,
-) -> Result<
-    (
-        Page<Size4KiB>,
-        X64PhysFrame<Size4KiB>,
-        PageTableFlags,
-    ),
-    MapError,
-> {
+) -> Result<(Page<Size4KiB>, X64PhysFrame<Size4KiB>, PageTableFlags), MapError> {
     if flags.contains(PageFlags::WRITABLE | PageFlags::EXECUTABLE) {
         return Err(MapError::WriteExecute);
     }
@@ -160,11 +153,7 @@ impl X86_64Mapper {
     /// The root frame is below 4 GiB, and the startup page is below 1 MiB.
     /// Keep the tables and shared supervisor hierarchy live until every
     /// startup target has switched to the permanent kernel root.
-    pub unsafe fn prepare_startup_tables(
-        &mut self,
-        tables: [PhysFrame; 4],
-        startup: PhysFrame,
-    ) {
+    pub unsafe fn prepare_startup_tables(&mut self, tables: [PhysFrame; 4], startup: PhysFrame) {
         let [root, l3, l2, l1] = tables;
         let offset = physical_memory_offset();
         let table = |frame: PhysFrame| (offset + frame.base.as_u64()).as_mut_ptr::<PageTable>();
@@ -389,7 +378,9 @@ impl X86_64Mapper {
                 }
                 let source_address = X64VirtAddr::try_new(address.as_u64())
                     .map_err(|_| MapError::InvalidAlignment)?;
-                let source = self.inner.translate_addr(source_address)
+                let source = self
+                    .inner
+                    .translate_addr(source_address)
                     .and_then(|physical| PhysFrame::from_base(PhysAddr::new(physical.as_u64())))
                     .ok_or(MapError::InvalidAlignment)?;
                 let (page, frame, flags) = mapping_parts(address, source, flags)?;
@@ -397,7 +388,9 @@ impl X86_64Mapper {
                 // source frame. Parent entries are supervisor-only too.
                 unsafe {
                     table.map_to_with_table_flags(
-                        page, frame, flags,
+                        page,
+                        frame,
+                        flags,
                         PageTableFlags::PRESENT | PageTableFlags::WRITABLE,
                         &mut allocator,
                     )
@@ -433,7 +426,10 @@ impl X86_64Mapper {
 
     /// Build a kernel-mode probe root for the SMP invalidation fixture.
     #[cfg(feature = "qemu-smp-test")]
-    pub fn create_test_address_space(&mut self, frames: &dyn UserPageFrames) -> Result<PhysFrame, MapError> {
+    pub fn create_test_address_space(
+        &mut self,
+        frames: &dyn UserPageFrames,
+    ) -> Result<PhysFrame, MapError> {
         Self::create_root(self.inner.level_4_table(), frames)
     }
 
@@ -462,7 +458,11 @@ impl X86_64Mapper {
     ///
     /// # Safety
     /// The root and its tables must be live, owned, and stable for the call.
-    pub unsafe fn address_space_flags(&mut self, root: PhysFrame, address: VirtAddr) -> Option<PageTableFlags> {
+    pub unsafe fn address_space_flags(
+        &mut self,
+        root: PhysFrame,
+        address: VirtAddr,
+    ) -> Option<PageTableFlags> {
         // SAFETY: The caller owns the root; the mapper serializes changes.
         let mapper = unsafe { user_mapper(root) };
         match mapper.translate(X64VirtAddr::new(address.as_u64())) {
@@ -598,12 +598,7 @@ unsafe fn user_mapper<'root>(root: PhysFrame) -> OffsetPageTable<'root> {
 }
 
 impl Mapper for X86_64Mapper {
-    fn map(
-        &mut self,
-        virt: VirtAddr,
-        phys: PhysFrame,
-        flags: PageFlags,
-    ) -> Result<(), MapError> {
+    fn map(&mut self, virt: VirtAddr, phys: PhysFrame, flags: PageFlags) -> Result<(), MapError> {
         let (page, frame, page_table_flags) = mapping_parts(virt, phys, flags)?;
 
         let mut allocator = CallbackFrameAlloc(self.alloc);
@@ -717,7 +712,12 @@ impl UserRange {
         (address & page_mask..=last & page_mask)
             .step_by(PhysFrame::SIZE)
             .all(|page| user_page_frame(root, X64VirtAddr::new(page), required).is_some())
-            .then_some(Self { root, address, len, required })
+            .then_some(Self {
+                root,
+                address,
+                len,
+                required,
+            })
     }
 
     fn visit_pieces(&self, mut visit: impl FnMut(*mut u8, usize, usize)) {
@@ -805,9 +805,14 @@ fn user_page_frame(
     required: PageTableFlags,
 ) -> Option<PhysFrame> {
     let mut physical = root.base.as_u64();
-    for (level, index) in [addr.p4_index(), addr.p3_index(), addr.p2_index(), addr.p1_index()]
-        .into_iter()
-        .enumerate()
+    for (level, index) in [
+        addr.p4_index(),
+        addr.p3_index(),
+        addr.p2_index(),
+        addr.p1_index(),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let virtual_addr = physical_memory_offset() + physical;
         // SAFETY: The caller supplies a live root and each preceding present,
@@ -869,11 +874,7 @@ pub unsafe fn zero_frame(frame: PhysFrame) {
 /// `frame` must name a live physical frame covered by the physical-memory
 /// mapping supplied to [`init`]. The caller must own the destination byte
 /// range exclusively for the duration of the copy.
-pub unsafe fn copy_to_frame(
-    frame: PhysFrame,
-    offset: usize,
-    bytes: &[u8],
-) -> Result<(), MapError> {
+pub unsafe fn copy_to_frame(frame: PhysFrame, offset: usize, bytes: &[u8]) -> Result<(), MapError> {
     validate_frame_range(offset, bytes.len())?;
     let destination = frame_pointer(frame).wrapping_add(offset);
 
@@ -894,8 +895,7 @@ pub unsafe fn copy_to_frame(
 /// owned, 4 KiB frames that are covered by that mapping.
 pub unsafe fn init(physical_memory_offset: u64, alloc: fn() -> Option<PhysFrame>) {
     INIT.call_once(|| {
-        let offset = *PHYSICAL_MEMORY_OFFSET
-            .call_once(|| X64VirtAddr::new(physical_memory_offset));
+        let offset = *PHYSICAL_MEMORY_OFFSET.call_once(|| X64VirtAddr::new(physical_memory_offset));
         let (level_4_frame, _) = Cr3::read();
         let phys = level_4_frame.start_address();
         let virt = offset + phys.as_u64();

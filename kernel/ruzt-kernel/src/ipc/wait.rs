@@ -40,7 +40,10 @@ impl Source {
             CapType::Endpoint(id) => Target::Endpoint(KObjectId(id.0)),
             CapType::Notification(_) => {
                 let source = ruzt_cap::notification_authority(slot, CapRights::READ)?;
-                return Ok(Self { target: Target::Notification(KObjectId(source.0)), authority });
+                return Ok(Self {
+                    target: Target::Notification(KObjectId(source.0)),
+                    authority,
+                });
             }
             CapType::Process(id) => Target::Process(KObjectId(id.0)),
             CapType::Irq { irq_num, .. } if irq::is_bound_to(irq_num, thread) => {
@@ -149,7 +152,8 @@ mod tests {
             object::pend_notification(id);
         }
         for expected in 0..2 {
-            let event = wait_any(&mut transaction, &sources, ReceiveSlots::default(), Some(0)).unwrap();
+            let event =
+                wait_any(&mut transaction, &sources, ReceiveSlots::default(), Some(0)).unwrap();
             assert_eq!((event.index, event.kind), (expected, WAIT_NOTIFICATION));
         }
         for id in ids {

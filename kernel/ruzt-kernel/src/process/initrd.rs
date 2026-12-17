@@ -8,7 +8,10 @@ pub(super) fn file<'a>(archive: &'a [u8], name: &[u8]) -> Result<&'a [u8], Error
     entry(archive, name).map(|(_, data)| data)
 }
 
-pub(super) fn entry<'a>(mut archive: &'a [u8], name: &[u8]) -> Result<(&'a str, &'a [u8]), ErrorCode> {
+pub(super) fn entry<'a>(
+    mut archive: &'a [u8],
+    name: &[u8],
+) -> Result<(&'a str, &'a [u8]), ErrorCode> {
     let mut found = None;
     loop {
         let (header, rest) = archive

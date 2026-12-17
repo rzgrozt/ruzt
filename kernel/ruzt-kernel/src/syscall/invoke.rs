@@ -31,7 +31,9 @@ pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> u64 {
         CapOp::Revoke { cptr } => {
             let mut guard = crate::cap::cspace::kernel_cspace();
             let space = guard.as_mut().expect("kernel cspace not initialised");
-            space.revoke(cptr).map_or_else(AbiErrorCode::as_u64, |()| AbiErrorCode::Ok.as_u64())
+            space
+                .revoke(cptr)
+                .map_or_else(AbiErrorCode::as_u64, |()| AbiErrorCode::Ok.as_u64())
         }
         CapOp::Delete { cptr } => {
             let mut guard = crate::cap::cspace::kernel_cspace();
@@ -56,7 +58,12 @@ pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> u64 {
                 Err(e) => e.as_u64(),
             }
         }
-        CapOp::Mint { src_cptr, dest_cptr, new_rights, badge } => {
+        CapOp::Mint {
+            src_cptr,
+            dest_cptr,
+            new_rights,
+            badge,
+        } => {
             let mut guard = crate::cap::cspace::kernel_cspace();
             let cspace = guard.as_mut().expect("kernel cspace not initialised");
             match cap_mint(cspace, src_cptr, dest_cptr, new_rights, badge) {
@@ -64,7 +71,10 @@ pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> u64 {
                 Err(e) => e.as_u64(),
             }
         }
-        CapOp::Move { src_cptr, dest_cptr } => {
+        CapOp::Move {
+            src_cptr,
+            dest_cptr,
+        } => {
             let mut guard = crate::cap::cspace::kernel_cspace();
             let cspace = guard.as_mut().expect("kernel cspace not initialised");
             match cap_move(cspace, src_cptr, dest_cptr) {
@@ -72,30 +82,22 @@ pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> u64 {
                 Err(e) => e.as_u64(),
             }
         }
-        CapOp::Send => {
-            match slot.cap_type {
-                CapType::Endpoint(id) => crate::ipc::endpoint_send(transaction, id, args),
-                _ => AbiErrorCode::InvalidCap.as_u64(),
-            }
-        }
-        CapOp::Recv => {
-            match slot.cap_type {
-                CapType::Endpoint(id) => crate::ipc::endpoint_recv(transaction, id, args),
-                _ => AbiErrorCode::InvalidCap.as_u64(),
-            }
-        }
-        CapOp::Signal => {
-            match slot.cap_type {
-                CapType::Notification(id) => crate::ipc::notification_signal(transaction, id),
-                _ => AbiErrorCode::InvalidCap.as_u64(),
-            }
-        }
-        CapOp::Wait => {
-            match slot.cap_type {
-                CapType::Notification(id) => crate::ipc::wait_notification(transaction, id, None)
-                    .map_or_else(AbiErrorCode::as_u64, |()| AbiErrorCode::Ok.as_u64()),
-                _ => AbiErrorCode::InvalidCap.as_u64(),
-            }
-        }
+        CapOp::Send => match slot.cap_type {
+            CapType::Endpoint(id) => crate::ipc::endpoint_send(transaction, id, args),
+            _ => AbiErrorCode::InvalidCap.as_u64(),
+        },
+        CapOp::Recv => match slot.cap_type {
+            CapType::Endpoint(id) => crate::ipc::endpoint_recv(transaction, id, args),
+            _ => AbiErrorCode::InvalidCap.as_u64(),
+        },
+        CapOp::Signal => match slot.cap_type {
+            CapType::Notification(id) => crate::ipc::notification_signal(transaction, id),
+            _ => AbiErrorCode::InvalidCap.as_u64(),
+        },
+        CapOp::Wait => match slot.cap_type {
+            CapType::Notification(id) => crate::ipc::wait_notification(transaction, id, None)
+                .map_or_else(AbiErrorCode::as_u64, |()| AbiErrorCode::Ok.as_u64()),
+            _ => AbiErrorCode::InvalidCap.as_u64(),
+        },
     }
 }

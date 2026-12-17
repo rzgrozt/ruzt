@@ -56,9 +56,11 @@ pub(crate) fn secondary_scheduler_slot(id: u8) -> usize {
 }
 
 pub(crate) fn scheduler_slots() -> impl Iterator<Item = usize> {
-    core::iter::once(0).chain(STATE.iter().enumerate().filter_map(|(id, state)| {
-        (state.load(Ordering::Acquire) == SCHEDULING).then_some(id + 1)
-    }))
+    core::iter::once(0).chain(
+        STATE.iter().enumerate().filter_map(|(id, state)| {
+            (state.load(Ordering::Acquire) == SCHEDULING).then_some(id + 1)
+        }),
+    )
 }
 
 pub(crate) fn entry_pages() -> impl Iterator<Item = (u8, usize, u64)> {
@@ -249,16 +251,26 @@ fn map_stacks(id: u8) -> bool {
     mapper::with_mapper(|mapper| {
         let first = stack - STACK_PAGES * PAGE;
         let second = fault - FAULT_PAGES * PAGE;
-        if [first - PAGE, second - PAGE, entry_stack::guard(slot), entry_stack::top(slot), entry_stack::nmi_top(slot)]
-            .into_iter()
-            .any(|address| mapper.translate(VirtAddr::new(address)).is_some())
+        if [
+            first - PAGE,
+            second - PAGE,
+            entry_stack::guard(slot),
+            entry_stack::top(slot),
+            entry_stack::nmi_top(slot),
+        ]
+        .into_iter()
+        .any(|address| mapper.translate(VirtAddr::new(address)).is_some())
         {
             return false;
         }
         let pages = (first..stack)
             .step_by(PhysFrame::SIZE)
             .chain((second..fault).step_by(PhysFrame::SIZE))
-            .chain([entry, entry_stack::nmi_bottom(slot), entry_stack::nmi_kernel_bottom(slot)]);
+            .chain([
+                entry,
+                entry_stack::nmi_bottom(slot),
+                entry_stack::nmi_kernel_bottom(slot),
+            ]);
         for (index, address) in pages.clone().enumerate() {
             let new = if address >= second {
                 entry_stack::allocate_frame()
@@ -337,7 +349,12 @@ extern "C" fn secondary_entry(id: u64) -> ! {
     unsafe {
         core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags));
         let slot = secondary_scheduler_slot(id);
-        gdt::init_secondary(id, entry_stack::top(slot), fault, entry_stack::nmi_top(slot));
+        gdt::init_secondary(
+            id,
+            entry_stack::top(slot),
+            fault,
+            entry_stack::nmi_top(slot),
+        );
         context::init_fp();
         cpu::disable_global_translations();
         cpu::enable_supervisor_protection();

@@ -85,7 +85,9 @@ pub(crate) fn observe_user_ssp(ssp: u64) {
         && (SHADOW_STACK_REGION.start..SHADOW_STACK_REGION.end().unwrap()).contains(&ssp)
     {
         static OBSERVED: spin::Once<()> = spin::Once::new();
-        OBSERVED.call_once(|| crate::serial_println!("kernel: syscall saved an active user shadow stack"));
+        OBSERVED.call_once(|| {
+            crate::serial_println!("kernel: syscall saved an active user shadow stack")
+        });
     }
 }
 
@@ -153,9 +155,9 @@ pub(crate) fn enqueue_initial(archive: &'static [u8], framebuffer: Option<Frameb
 pub(crate) fn boot_program(name: &[u8]) -> Result<(&'static str, &'static [u8]), ErrorCode> {
     if name.is_empty()
         || name.len() > 100
-        || name.iter().any(|byte| {
-            !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_' | b'.')
-        })
+        || name
+            .iter()
+            .any(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_' | b'.'))
         || matches!(name, b"." | b"..")
     {
         return Err(ErrorCode::BadMessage);
@@ -340,7 +342,8 @@ fn map_image(
     budget: UntypedBudget,
 ) -> Result<(UserAddressSpace, Option<FramebufferInfo>), MapError> {
     let entry_mappings = crate::pti::entry_mappings();
-    let root = mapper::with_mapper(|mapper| mapper.create_user_address_space(entry_mappings, &budget))?;
+    let root =
+        mapper::with_mapper(|mapper| mapper.create_user_address_space(entry_mappings, &budget))?;
     let mut space = UserAddressSpace {
         root,
         ram: Vec::new(),
@@ -406,7 +409,10 @@ fn enter_user() -> ! {
     let (entry, name) = crate::sched::with_current_user(|user| (user.entry, user.name))
         .expect("scheduled user process");
     #[cfg(any(feature = "qemu-hardening-test", feature = "qemu-smp-test"))]
-    crate::pti::verify_user_root(crate::sched::with_current_user(|user| user.root()).expect("user root"), entry);
+    crate::pti::verify_user_root(
+        crate::sched::with_current_user(|user| user.root()).expect("user root"),
+        entry,
+    );
     crate::serial_println!("{name} process created, entering user mode...");
     let ssp = if crate::cet::user_shadow_stack_enabled() {
         SHADOW_STACK_REGION.end().unwrap()

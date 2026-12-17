@@ -224,7 +224,11 @@ pub(crate) fn reserve_gsi(gsi: u32, flags: u64) -> Result<u32, ErrorCode> {
     }
     let topology = TOPOLOGY.get().ok_or(ErrorCode::NotFound)?;
     if topology.nmi.contains(&gsi)
-        || topology.overrides.iter().flatten().any(|route| route.gsi == gsi)
+        || topology
+            .overrides
+            .iter()
+            .flatten()
+            .any(|route| route.gsi == gsi)
     {
         return Err(ErrorCode::BadMessage);
     }

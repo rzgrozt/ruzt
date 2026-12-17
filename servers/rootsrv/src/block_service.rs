@@ -111,7 +111,8 @@ fn attach() -> Result<IpcMessage, ErrorCode> {
 fn exchange(message: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
     match try_exchange(message) {
         Err(ErrorCode::NotFound) => {
-            let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(block::RPC_TIMEOUT_NS);
+            let deadline =
+                ruzt_runtime::syscall::monotonic_ns()?.saturating_add(block::RPC_TIMEOUT_NS);
             let event = ruzt_ipc::wait_any_until(&[slot(STATUS)], deadline)?;
             if event.kind != ruzt_abi::WAIT_PROCESS_EXITED {
                 return Err(ErrorCode::BadMessage);
@@ -362,16 +363,16 @@ fn verify_reclaimed_budget() -> Result<(), ErrorCode> {
 /// The supervisor stops issuing requests before handing off these grants.
 #[cfg(feature = "dev-volume")]
 pub(super) fn delegate(endpoint: u64) -> Result<(), ErrorCode> {
-    delegate_mount(endpoint,None)
+    delegate_mount(endpoint, None)
 }
 
 #[cfg(feature = "brokered-volume")]
-pub(super) fn delegate_brokered(endpoint:u64, mount_ready:u64) -> Result<(),ErrorCode> {
-    delegate_mount(endpoint,Some(mount_ready))
+pub(super) fn delegate_brokered(endpoint: u64, mount_ready: u64) -> Result<(), ErrorCode> {
+    delegate_mount(endpoint, Some(mount_ready))
 }
 
 #[cfg(feature = "dev-volume")]
-fn delegate_mount(endpoint:u64, mount_ready:Option<u64>)->Result<(),ErrorCode> {
+fn delegate_mount(endpoint: u64, mount_ready: Option<u64>) -> Result<(), ErrorCode> {
     let mut grants = IpcMessage {
         cap_count: 3,
         ..IpcMessage::default()
@@ -387,9 +388,13 @@ fn delegate_mount(endpoint:u64, mount_ready:Option<u64>)->Result<(),ErrorCode> {
             badge: 0,
         };
     }
-    if let Some(mount_ready)=mount_ready {
+    if let Some(mount_ready) = mount_ready {
         grants.cap_count += 1;
-        grants.caps[3]=CapTransferSlot{cptr:mount_ready, rights:CapRights::WRITE,badge:0};
+        grants.caps[3] = CapTransferSlot {
+            cptr: mount_ready,
+            rights: CapRights::WRITE,
+            badge: 0,
+        };
     }
     ruzt_ipc::send_until(
         endpoint,
@@ -397,7 +402,6 @@ fn delegate_mount(endpoint:u64, mount_ready:Option<u64>)->Result<(),ErrorCode> {
         ruzt_runtime::syscall::monotonic_ns()? + 2_000_000_000,
     )
 }
-
 
 /// Never delegate the previous reply endpoint to a new filesrv: a delayed
 /// response might otherwise acknowledge the wrong request. Revoking both
@@ -430,25 +434,41 @@ pub(super) fn reset_for_remount() -> Result<(), ErrorCode> {
         let _ = retire_mount_session();
         return Err(error);
     }
-    super::write_line("rootsrv: reaped old block driver and established a fresh session without replay");
+    super::write_line(
+        "rootsrv: reaped old block driver and established a fresh session without replay",
+    );
     Ok(())
 }
-
 
 /// Pre-mount public enrollment data. Used only by the signed QEMU fixture.
 /// The suffix is outside the encrypted tree and has no authority on its own.
 #[cfg(feature = "qemu-strict-storage-test")]
-pub(super) fn read_fixture_enrollment() -> Result<[u8;4096],ErrorCode> {
-    let geometry=exchange(&IpcMessage{label:block::GEOMETRY,..IpcMessage::default()})?;
-    let sectors=u64::from_le_bytes(geometry.data[..8].try_into().map_err(|_|ErrorCode::BadMessage)?);
-    if geometry!=block::geometry(sectors,false,true) || sectors<16 || !sectors.is_multiple_of(8) {
+pub(super) fn read_fixture_enrollment() -> Result<[u8; 4096], ErrorCode> {
+    let geometry = exchange(&IpcMessage {
+        label: block::GEOMETRY,
+        ..IpcMessage::default()
+    })?;
+    let sectors = u64::from_le_bytes(
+        geometry.data[..8]
+            .try_into()
+            .map_err(|_| ErrorCode::BadMessage)?,
+    );
+    if geometry != block::geometry(sectors, false, true)
+        || sectors < 16
+        || !sectors.is_multiple_of(8)
+    {
         return Err(ErrorCode::BadMessage);
     }
-    let packet=block::Request{operation:block::READ,sector:sectors-8,sectors:8}.message();
-    if exchange(&packet)?!=block::response(block::OK) {
+    let packet = block::Request {
+        operation: block::READ,
+        sector: sectors - 8,
+        sectors: 8,
+    }
+    .message();
+    if exchange(&packet)? != block::response(block::OK) {
         return Err(ErrorCode::BadMessage);
     }
-    let mut frame=[0;4096];
-    ruzt_ipc::read_frame(slot(SHARED),0,&mut frame)?;
+    let mut frame = [0; 4096];
+    ruzt_ipc::read_frame(slot(SHARED), 0, &mut frame)?;
     Ok(frame)
 }

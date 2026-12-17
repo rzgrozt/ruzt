@@ -32,17 +32,15 @@ pub(crate) extern "C" fn syscall_dispatch(args: &SyscallArgs, caller_cs: u64) ->
     let mut transaction = transaction::enter();
     match SyscallNumber::from(args.number) {
         // The shared kernel CSpace serves only the internal IPC self-test.
-        SyscallNumber::Invoke if from_user => {
-            user::invoke(&mut transaction, args)
-                .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64())
-        }
-        SyscallNumber::Invoke => invoke::invoke(&mut transaction, args),
-        SyscallNumber::WaitAny if from_user => {
-            user::wait_any(&mut transaction, args, None)
-                .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64())
-        }
-        SyscallNumber::WaitAnyUntil if from_user => user::wait_any(&mut transaction, args, Some(args.arg5))
+        SyscallNumber::Invoke if from_user => user::invoke(&mut transaction, args)
             .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64()),
+        SyscallNumber::Invoke => invoke::invoke(&mut transaction, args),
+        SyscallNumber::WaitAny if from_user => user::wait_any(&mut transaction, args, None)
+            .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64()),
+        SyscallNumber::WaitAnyUntil if from_user => {
+            user::wait_any(&mut transaction, args, Some(args.arg5))
+                .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64())
+        }
         SyscallNumber::MonotonicTime if from_user => user::monotonic_time(args.arg0)
             .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64()),
         SyscallNumber::RandomBytes if from_user => user::random_bytes(args.arg0, args.arg1)

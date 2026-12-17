@@ -1,9 +1,17 @@
-use super::{HEAP_REGION, STACK_REGION, initial_stack_pointer};
+use super::{initial_stack_pointer, HEAP_REGION, STACK_REGION};
 
 #[test]
 fn boot_program_names_are_bounded_and_cannot_name_paths() {
     use ruzt_abi::ErrorCode;
-    for name in [&b""[..], b".", b"..", b"../driver", b"/driver", b"a\0b", &[b'a'; 101]] {
+    for name in [
+        &b""[..],
+        b".",
+        b"..",
+        b"../driver",
+        b"/driver",
+        b"a\0b",
+        &[b'a'; 101],
+    ] {
         assert_eq!(super::boot_program(name), Err(ErrorCode::BadMessage));
     }
 }

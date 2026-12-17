@@ -134,12 +134,7 @@ pub trait Mapper {
     /// [`WRITABLE`](PageFlags::WRITABLE) and [`EXECUTABLE`](PageFlags::EXECUTABLE)
     /// are set.
     // SOURCE: Design Report §7.2(b) — AddressSpace::map W^X check
-    fn map(
-        &mut self,
-        virt: VirtAddr,
-        phys: PhysFrame,
-        flags: PageFlags,
-    ) -> Result<(), MapError>;
+    fn map(&mut self, virt: VirtAddr, phys: PhysFrame, flags: PageFlags) -> Result<(), MapError>;
     /// Remove the mapping at `virt`. Returns the physical frame that was mapped.
     fn unmap(&mut self, virt: VirtAddr) -> Result<PhysFrame, MapError>;
     /// Translate a virtual address to its physical address, or `None` if unmapped.

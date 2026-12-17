@@ -1,15 +1,19 @@
 //! User memory copy helpers.
 
 use ruzt_abi::ErrorCode;
-use ruzt_hal_x86_64::mapper;
 #[cfg(not(test))]
 use ruzt_hal::mem::Mapper;
+use ruzt_hal_x86_64::mapper;
 
 #[cfg(not(test))]
 #[allow(unsafe_code)]
 /// Copy from the trusted kernel-only IPC diagnostic's payload.
 pub fn copy_from_user(user_ptr: u64, kernel_buf: &mut [u8]) -> Result<(), ErrorCode> {
-    crate::serial_println!("copy_from_user: user_ptr={:x} len={}", user_ptr, kernel_buf.len());
+    crate::serial_println!(
+        "copy_from_user: user_ptr={:x} len={}",
+        user_ptr,
+        kernel_buf.len()
+    );
     // Check that the user pointer is valid (mapped in the page tables).
     let start = user_ptr;
     let end = user_ptr + kernel_buf.len() as u64;
@@ -64,11 +68,7 @@ pub fn copy_to_user(kernel_buf: &[u8], user_ptr: u64) -> Result<(), ErrorCode> {
 
     // SAFETY: The only caller supplies a live kernel buffer of this length.
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            kernel_buf.as_ptr(),
-            user_ptr as *mut u8,
-            kernel_buf.len(),
-        );
+        core::ptr::copy_nonoverlapping(kernel_buf.as_ptr(), user_ptr as *mut u8, kernel_buf.len());
     }
     Ok(())
 }
@@ -78,11 +78,7 @@ pub fn copy_to_user(kernel_buf: &[u8], user_ptr: u64) -> Result<(), ErrorCode> {
 /// Test-only version: skips page table checks.
 pub fn copy_to_user(kernel_buf: &[u8], user_ptr: u64) -> Result<(), ErrorCode> {
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            kernel_buf.as_ptr(),
-            user_ptr as *mut u8,
-            kernel_buf.len(),
-        );
+        core::ptr::copy_nonoverlapping(kernel_buf.as_ptr(), user_ptr as *mut u8, kernel_buf.len());
     }
     Ok(())
 }

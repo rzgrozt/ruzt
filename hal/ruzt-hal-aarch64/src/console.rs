@@ -23,7 +23,9 @@ impl Console for Pl011Uart {
             while unsafe { core::ptr::read_volatile(UARTFR) } & TXFF != 0 {
                 core::hint::spin_loop();
             }
-            unsafe { core::ptr::write_volatile(UARTDR, byte as u32); }
+            unsafe {
+                core::ptr::write_volatile(UARTDR, byte as u32);
+            }
         }
     }
 }

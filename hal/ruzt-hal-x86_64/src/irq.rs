@@ -193,7 +193,8 @@ pub unsafe fn boot_vector_idle(vector: u8) -> bool {
 /// The current CPU uses the negotiated APIC mode and owns its local ICR
 /// with interrupts disabled. The target state must match the command.
 pub unsafe fn send_ipi(destination: u8, message: Ipi) -> bool {
-    APIC.get().is_some_and(|routes| routes.local.send_ipi(destination, message))
+    APIC.get()
+        .is_some_and(|routes| routes.local.send_ipi(destination, message))
 }
 
 /// Report the ID of the current CPU's local APIC.

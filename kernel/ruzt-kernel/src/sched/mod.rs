@@ -286,7 +286,9 @@ pub fn init() {
         next_deadline: None,
         kernel_cr3,
     };
-    sched.threads.push(alloc::boxed::Box::new(Thread::idle(BOOT_CPU)));
+    sched
+        .threads
+        .push(alloc::boxed::Box::new(Thread::idle(BOOT_CPU)));
     sched.cpus[BOOT_CPU] = Some(Cpu::new(0));
     *guard = Some(sched);
 }
@@ -296,7 +298,10 @@ pub(crate) fn register_secondary(id: u8) -> Result<(), ErrorCode> {
     let mut guard = lock_scheduler();
     let sched = guard.as_mut().expect("scheduler not initialised");
     assert!(sched.cpus[cpu].is_none());
-    sched.threads.try_reserve(1).map_err(|_| ErrorCode::NoMemory)?;
+    sched
+        .threads
+        .try_reserve(1)
+        .map_err(|_| ErrorCode::NoMemory)?;
     let idle = alloc::boxed::Box::try_new(Thread::idle(cpu)).map_err(|_| ErrorCode::NoMemory)?;
     let id = sched.threads.len();
     sched.threads.push(idle);
@@ -313,7 +318,11 @@ pub(crate) fn block_with_authority(
     block(transaction, reason, capability, slots, None, None);
 }
 
-pub(crate) fn block_wait_any(transaction: &mut Transaction, sources: &Sources, deadline: Option<u64>) {
+pub(crate) fn block_wait_any(
+    transaction: &mut Transaction,
+    sources: &Sources,
+    deadline: Option<u64>,
+) {
     block(
         transaction,
         ThreadState::BlockedAny,
@@ -360,7 +369,11 @@ fn block(
     let current_id = sched.cpu(cpu).current;
 
     // Remove current from run queue.
-    assert_ne!(current_id, sched.cpu(cpu).idle, "the idle thread cannot block");
+    assert_ne!(
+        current_id,
+        sched.cpu(cpu).idle,
+        "the idle thread cannot block"
+    );
     sched.threads[current_id].wait_capability = capability;
     sched.threads[current_id].receive_slots = slots;
     sched.threads[current_id].wait_sources = sources.copied();
@@ -508,10 +521,7 @@ pub(crate) fn check_ipc_completion() -> Result<(), ErrorCode> {
     let mut guard = lock_scheduler();
     let sched = guard.as_mut().expect("scheduler not initialised");
     let current = sched.cpu(current_cpu()).current;
-    sched.threads[current]
-        .ipc_error
-        .take()
-        .map_or(Ok(()), Err)
+    sched.threads[current].ipc_error.take().map_or(Ok(()), Err)
 }
 
 pub(crate) fn wake_irq(thread_id: ThreadId, irq: u32) {
@@ -586,7 +596,10 @@ pub(crate) fn reap_retired() {
         apply_capability_removals(&transaction);
         crate::serial_println!("reaped user process {name}");
         if let Some(publisher) = publisher {
-            publisher.publish(&transaction, status.expect("retired user task has an exit status"));
+            publisher.publish(
+                &transaction,
+                status.expect("retired user task has an exit status"),
+            );
         }
     }
     {
@@ -758,7 +771,14 @@ fn switch_to(mut guard: SchedulerGuard, cpu: usize, next_id: ThreadId) {
     // SAFETY: Both thread records are pinned in separate boxes, and the boot
     // kernel heap, switch code, and both stacks are in the permanent root.
     unsafe {
-        ruzt_hal_x86_64::context::switch(old_rsp, new_rsp, kernel_cr3, old_fp, new_fp, finish_switch)
+        ruzt_hal_x86_64::context::switch(
+            old_rsp,
+            new_rsp,
+            kernel_cr3,
+            old_fp,
+            new_fp,
+            finish_switch,
+        )
     };
 }
 
@@ -852,7 +872,10 @@ mod tests {
         assert_eq!(first_waiter(reason), None);
         let guard = lock_scheduler();
         let sched = guard.as_ref().unwrap();
-        assert_eq!(sched.cpu(BOOT_CPU).run_queue, [later_spawned, earlier_spawned]);
+        assert_eq!(
+            sched.cpu(BOOT_CPU).run_queue,
+            [later_spawned, earlier_spawned]
+        );
         assert_eq!(sched.wait_queue, [unrelated]);
     }
 
@@ -1024,7 +1047,10 @@ mod tests {
         apply_capability_removals(&transaction);
         let guard = lock_scheduler();
         let scheduler = guard.as_ref().unwrap();
-        assert_eq!(scheduler.cpu(BOOT_CPU).run_queue, [endpoint_waiter, notification_waiter]);
+        assert_eq!(
+            scheduler.cpu(BOOT_CPU).run_queue,
+            [endpoint_waiter, notification_waiter]
+        );
         assert!(scheduler.wait_queue.is_empty());
         assert_eq!(
             scheduler.threads[notification_waiter].ipc_error,
@@ -1060,7 +1086,10 @@ mod tests {
         scheduler.expire_waits_at(20);
         assert_eq!(scheduler.next_deadline, Some(30));
         assert_eq!(scheduler.wait_queue, [long, indefinite]);
-        assert_eq!(scheduler.cpu(BOOT_CPU).run_queue, [early_event, short, tied]);
+        assert_eq!(
+            scheduler.cpu(BOOT_CPU).run_queue,
+            [early_event, short, tied]
+        );
         for id in [short, tied] {
             assert_eq!(scheduler.threads[id].ipc_error, Some(ErrorCode::TimedOut));
             assert_eq!(scheduler.threads[id].wait_deadline, None);
@@ -1069,7 +1098,10 @@ mod tests {
         scheduler.expire_waits_at(u64::MAX);
         assert_eq!(scheduler.next_deadline, None);
         assert_eq!(scheduler.wait_queue, [indefinite]);
-        assert_eq!(scheduler.cpu(BOOT_CPU).run_queue, [early_event, short, tied, long]);
+        assert_eq!(
+            scheduler.cpu(BOOT_CPU).run_queue,
+            [early_event, short, tied, long]
+        );
         assert_eq!(scheduler.threads[long].ipc_error, Some(ErrorCode::TimedOut));
         assert_eq!(scheduler.threads[indefinite].ipc_error, None);
     }

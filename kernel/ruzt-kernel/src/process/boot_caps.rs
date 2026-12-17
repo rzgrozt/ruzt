@@ -18,7 +18,9 @@ pub(super) fn root_space(console_image: &'static [u8]) -> CSpace {
         &mut rootsrv,
         ROOTSRV_PCI_CONTROL,
         CapType::PciControl,
-        CapRights::READ.union(CapRights::WRITE).union(CapRights::GRANT),
+        CapRights::READ
+            .union(CapRights::WRITE)
+            .union(CapRights::GRANT),
     );
     grant(
         &mut rootsrv,
@@ -74,7 +76,9 @@ pub(super) fn root_space(console_image: &'static [u8]) -> CSpace {
     );
     #[cfg(feature = "platform-tpm")]
     if crate::platform_tpm::ready() {
-        rootsrv.provision_platform_tpm().expect("grant reserved TPM locality");
+        rootsrv
+            .provision_platform_tpm()
+            .expect("grant reserved TPM locality");
     }
     if cfg!(feature = "qemu-rootsrv-test") {
         grant(

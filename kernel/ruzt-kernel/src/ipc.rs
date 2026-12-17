@@ -139,7 +139,11 @@ pub(crate) fn close_endpoint(_transaction: &Transaction, endpoint: EndpointId) {
 }
 
 /// Send through the endpoint used by the kernel-only IPC diagnostic.
-pub(crate) fn endpoint_send(transaction: &mut Transaction, endpoint: EndpointId, args: &SyscallArgs) -> u64 {
+pub(crate) fn endpoint_send(
+    transaction: &mut Transaction,
+    endpoint: EndpointId,
+    args: &SyscallArgs,
+) -> u64 {
     let mut message = IpcMessage::default();
     if args.arg4 > message.data.len() as u64 {
         return ErrorCode::BadMessage.as_u64();
@@ -153,7 +157,11 @@ pub(crate) fn endpoint_send(transaction: &mut Transaction, endpoint: EndpointId,
 }
 
 /// Receive through the endpoint used by the kernel-only IPC diagnostic.
-pub(crate) fn endpoint_recv(transaction: &mut Transaction, endpoint: EndpointId, args: &SyscallArgs) -> u64 {
+pub(crate) fn endpoint_recv(
+    transaction: &mut Transaction,
+    endpoint: EndpointId,
+    args: &SyscallArgs,
+) -> u64 {
     receive_packet(transaction, endpoint, None, ReceiveSlots::default())
         .and_then(|message| user_mem::copy_to_user(&message.data, args.arg2))
         .map_or_else(ErrorCode::as_u64, |()| ErrorCode::Ok.as_u64())
@@ -211,10 +219,18 @@ mod tests {
         let new = object::allocate(cap_type).unwrap();
         assert_ne!(old, new);
         assert_eq!(
-            send_packet(&mut transaction, endpoint, None, Packet::inline(IpcMessage::default())),
+            send_packet(
+                &mut transaction,
+                endpoint,
+                None,
+                Packet::inline(IpcMessage::default())
+            ),
             Err(ErrorCode::NotFound)
         );
-        assert_eq!(receive_packet(&mut transaction, endpoint, None, ReceiveSlots::default()), Err(ErrorCode::NotFound));
+        assert_eq!(
+            receive_packet(&mut transaction, endpoint, None, ReceiveSlots::default()),
+            Err(ErrorCode::NotFound)
+        );
     }
 
     #[test]
@@ -233,7 +249,9 @@ mod tests {
         );
         assert_eq!(
             object::get(id),
-            Some(KernelObject::Notification { state: ruzt_cap::NotificationState::EMPTY })
+            Some(KernelObject::Notification {
+                state: ruzt_cap::NotificationState::EMPTY
+            })
         );
     }
 }

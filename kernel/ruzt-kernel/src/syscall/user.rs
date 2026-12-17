@@ -34,7 +34,8 @@ pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> Resul
     if operation == CapOp::OpenBootProgram as u64 {
         let length = usize::try_from(args.arg3).map_err(|_| ErrorCode::BadMessage)?;
         let mut name = [0u8; 100];
-        let name = name.get_mut(..length)
+        let name = name
+            .get_mut(..length)
             .filter(|name| !name.is_empty())
             .ok_or(ErrorCode::BadMessage)?;
         let root = sched::with_current_user(|user| user.root()).ok_or(ErrorCode::InvalidCap)?;
@@ -99,10 +100,9 @@ pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> Resul
         return iommu::bind(sched::current_thread_id(), device, buffer, permissions);
     }
     if operation == CapOp::UnbindDma as u64 {
-        let (_, device) = sched::with_current_user(|user| {
-            user.cspace.pci_device(args.arg0, CapRights::WRITE)
-        })
-        .ok_or(ErrorCode::InvalidCap)??;
+        let (_, device) =
+            sched::with_current_user(|user| user.cspace.pci_device(args.arg0, CapRights::WRITE))
+                .ok_or(ErrorCode::InvalidCap)??;
         return iommu::unbind(sched::current_thread_id(), device.address);
     }
     if operation == CapOp::ClaimIrq as u64 {
@@ -123,8 +123,10 @@ pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> Resul
         } else {
             None
         };
-        return sched::with_current_user(|user| user.cspace.claim_pci_irq(args.arg0, args.arg2, vector))
-            .ok_or(ErrorCode::InvalidCap)?;
+        return sched::with_current_user(|user| {
+            user.cspace.claim_pci_irq(args.arg0, args.arg2, vector)
+        })
+        .ok_or(ErrorCode::InvalidCap)?;
     }
     if operation == CapOp::Retype as u64 {
         let kind = RetypeKind::try_from(args.arg3)?;
@@ -276,10 +278,9 @@ pub(crate) fn invoke(transaction: &mut Transaction, args: &SyscallArgs) -> Resul
             user_mem::write_user_buffer(root, args.arg4, &value.to_ne_bytes())
         }
         CapType::PciDevice(_) if operation == CapOp::ReadDeviceConfig as u64 => {
-            let (_, device) = sched::with_current_user(|user| {
-                user.cspace.pci_device(args.arg0, CapRights::READ)
-            })
-            .ok_or(ErrorCode::InvalidCap)??;
+            let (_, device) =
+                sched::with_current_user(|user| user.cspace.pci_device(args.arg0, CapRights::READ))
+                    .ok_or(ErrorCode::InvalidCap)??;
             let offset = u8::try_from(args.arg2).map_err(|_| ErrorCode::BadMessage)?;
             let value = crate::pci::read_config(device.address, offset)?;
             user_mem::write_user_buffer(root, args.arg3, &value.to_ne_bytes())
@@ -398,8 +399,13 @@ pub(crate) fn wait_any(
     let root = sched::with_current_user(|process| process.root()).ok_or(ErrorCode::InvalidCap)?;
     if count == 0 {
         // A pure sleep never produces an event or uses a receive window.
-        return ipc::wait::wait_any(transaction, &Default::default(), Default::default(), deadline)
-            .map(|_| ());
+        return ipc::wait::wait_any(
+            transaction,
+            &Default::default(),
+            Default::default(),
+            deadline,
+        )
+        .map(|_| ());
     }
     let mut cptrs = [0u8; size_of::<u64>() * MAX_WAIT_SOURCES];
     let cptrs = &mut cptrs[..count * size_of::<u64>()];

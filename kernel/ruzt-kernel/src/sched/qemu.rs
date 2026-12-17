@@ -68,7 +68,9 @@ pub(crate) fn verify() {
             crate::serial_println!(
                 "SMP scheduler migrated a saved worker and reaped all worker stacks"
             );
-            crate::serial_println!("SMP worker preserved its x87, XMM0, XMM15 and MXCSR state across migration");
+            crate::serial_println!(
+                "SMP worker preserved its x87, XMM0, XMM15 and MXCSR state across migration"
+            );
             crate::serial_println!("SMP heap released a CPU-local allocation after migration");
             return;
         }

@@ -2,8 +2,8 @@
 
 #![allow(unsafe_code)]
 
-pub mod object;
 pub mod cspace;
+mod metadata;
+pub mod object;
 pub mod ops;
 mod region;
-mod metadata;

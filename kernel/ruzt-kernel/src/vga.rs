@@ -61,7 +61,10 @@ impl Writer {
                 unsafe {
                     ptr::write_volatile(
                         char_ptr,
-                        ScreenChar { ascii_character: byte, color_code },
+                        ScreenChar {
+                            ascii_character: byte,
+                            color_code,
+                        },
                     );
                 }
                 self.column_position += 1;
@@ -128,9 +131,7 @@ impl fmt::Write for Writer {
     }
 }
 
-static VGA_WRITER: Lazy<Mutex<Writer>> = Lazy::new(|| {
-    Mutex::new(Writer::new())
-});
+static VGA_WRITER: Lazy<Mutex<Writer>> = Lazy::new(|| Mutex::new(Writer::new()));
 
 /// Prints to the VGA text buffer without a trailing newline.
 #[macro_export]
