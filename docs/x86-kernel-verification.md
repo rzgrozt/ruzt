@@ -16,11 +16,13 @@ indirect branch tracking and user shadow stacks from the host CPU. An omitted
 or unsupported hardware test is not a pass. Use `--tpm` for virtual TPM
 transport, measured BIOS boot, two-factor unlock, explicit offline recovery
 at the trust boundary, and native encrypted filesystem commit/reboot/rollback
-tests. It requires swtpm, tpm2-tools, GNU strip and OVMF. These fixtures use a disposable
-TPM and temporary disk images, never a physical TPM or real disk. BIOS PCR9
-fixtures do not establish signed UEFI PCR4/7/9 storage readiness. See
-[authenticated UEFI](authenticated-uefi.md) for the separate firmware and
-capsule tests, and [RuztFS v1](ruztfs-v1.md) for the storage test boundaries.
+and controlled same-boot remount after an ambiguous client reply. This option
+requires swtpm, tpm2-tools, GNU strip and OVMF. Use `--signed-tpm` for the
+additional measured Secure Boot storage fixture using PCR4/7/9; see the
+[authenticated UEFI](authenticated-uefi.md) page for signing prerequisites,
+the standalone firmware negative tests and provisioning limits. All these
+fixtures use a disposable TPM and temporary disk images, never a physical
+TPM or a real disk. See [RuztFS v1](ruztfs-v1.md) for precise durability scope.
 
 ## Verification matrix
 

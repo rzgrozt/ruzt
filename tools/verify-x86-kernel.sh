@@ -4,21 +4,26 @@
 set -euo pipefail
 cet=0
 tpm=0
+signed_tpm=0
 while (( $# )); do
   case "$1" in
     --cet) cet=1 ;;
     --tpm) tpm=1 ;;
-    *) echo "Usage: $0 [--cet] [--tpm]" >&2; exit 2 ;;
+    --signed-tpm) signed_tpm=1 ;;
+    *) echo "Usage: $0 [--cet] [--tpm] [--signed-tpm]" >&2; exit 2 ;;
   esac
   shift
 done
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 # Fail before expensive builds when an explicitly requested backend is absent.
-if (( tpm )); then
+if (( tpm || signed_tpm )); then
   required=(swtpm strip tpm2_changeauth tpm2_create tpm2_createpolicy
     tpm2_createprimary tpm2_evictcontrol tpm2_flushcontext tpm2_getrandom
     tpm2_load tpm2_nvdefine tpm2_nvread tpm2_nvwrite tpm2_pcrextend
     tpm2_pcrread tpm2_policypcr tpm2_startauthsession)
+  if (( signed_tpm )); then
+    required+=(llvm-strip openssl sbsign sbverify virt-fw-vars sfdisk mkfs.fat mmd mcopy)
+  fi
   for dependency in "${required[@]}"; do
     command -v "$dependency" >/dev/null || {
       printf 'Missing optional TPM fixture dependency: %s\n' "$dependency" >&2
@@ -78,8 +83,19 @@ if (( tpm )); then
   cargo test --locked -p boot-x86_64 --test trust_test -- --ignored --nocapture --test-threads=1
   cargo test --locked -p boot-x86_64 --test boot_test -- test_real_tpm_ \
     --ignored --nocapture --test-threads=1
+  cargo test --locked -p boot-x86_64 --test boot_test -- test_tpm_remount_ \
+    --ignored --nocapture --test-threads=1
 else
-  printf '\nVirtual TPM was not tested; use --tpm with swtpm, tpm2-tools and OVMF installed.\n'
+  printf '\nBIOS TPM storage was not tested; use --tpm with swtpm, tpm2-tools and OVMF installed.\n'
+fi
+
+if (( signed_tpm )); then
+  printf '\n== Optional signed UEFI with measured native encrypted storage ==\n'
+  cargo test --locked -p boot-x86_64 --test boot_test -- \
+    test_authenticated_uefi_pcr_policy_unseal_mount_and_rollback \
+    --ignored --nocapture --test-threads=1
+else
+  printf '\nSigned UEFI storage was not tested; use --signed-tpm with the documented fixture tools.\n'
 fi
 
 if (( cet )); then
