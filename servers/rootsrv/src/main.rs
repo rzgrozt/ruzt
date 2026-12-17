@@ -965,7 +965,12 @@ fn main() -> ! {
     #[cfg(feature = "qemu-gpu-test")]
     display_service::verify_gpu().expect("supervise GPU fixture");
     block_service::start().expect("start native block service");
+    #[cfg(not(feature = "qemu-sealed-volume-test"))]
     file_service::start().expect("start native filesystem service");
+    #[cfg(feature = "qemu-sealed-volume-test")]
+    if file_service::start().is_err() {
+        write_line("rootsrv: sealed fixture refused startup; no root granted");
+    }
 
     assert_eq!(
         ruzt_driver_sdk::wait_irq(u64::MAX),
@@ -995,7 +1000,7 @@ fn main() -> ! {
     #[cfg(feature = "qemu-input-test")]
     input_service::fixture().expect("run native input fixture");
     #[cfg(feature = "dev-volume")]
-    let mut monitor_filesystem = true;
+    let mut monitor_filesystem = !cfg!(feature = "qemu-sealed-volume-test");
     #[cfg(feature = "dev-volume")]
     let mut recovery_available = true;
     loop {
@@ -1028,7 +1033,7 @@ fn main() -> ! {
                     monitor_filesystem = false;
                     write_line("rootsrv: native filesystem offline; no further retries this boot");
                 } else {
-                    #[cfg(feature = "qemu-remount-test")]
+                    #[cfg(all(feature = "qemu-remount-test", not(feature = "qemu-sealed-volume-test")))]
                     file_service::stop_replacement().expect("stop the test replacement");
                 }
             }

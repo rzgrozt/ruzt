@@ -43,8 +43,10 @@ pub(super) fn start() -> Result<(), ErrorCode> {
     super::write_line("rootsrv: supervised native development volume ready");
     #[cfg(feature = "qemu-fs-test")]
     verify()?;
-    #[cfg(feature = "qemu-volume-test")]
+    #[cfg(all(feature = "qemu-volume-test", not(feature = "qemu-sealed-volume-test")))]
     verify_volume()?;
+    #[cfg(feature = "qemu-sealed-volume-test")]
+    verify_sealed_volume()?;
     #[cfg(not(feature = "dev-volume"))]
     super::write_line("rootsrv: supervised volatile native filesystem ready");
     Ok(())
@@ -132,7 +134,10 @@ pub(super) fn remount_after_exit() -> Result<(), ErrorCode> {
         }
         return Err(error);
     }
-    #[cfg(feature = "qemu-remount-test")]
+    #[cfg(all(
+        feature = "qemu-remount-test",
+        not(feature = "qemu-sealed-volume-test")
+    ))]
     verify_replacement()?;
     super::write_line(
         "rootsrv: native filesystem remounted with fresh authority; no edit replayed",
@@ -140,7 +145,10 @@ pub(super) fn remount_after_exit() -> Result<(), ErrorCode> {
     Ok(())
 }
 
-#[cfg(feature = "qemu-remount-test")]
+#[cfg(all(
+    feature = "qemu-remount-test",
+    not(feature = "qemu-sealed-volume-test")
+))]
 fn verify_replacement() -> Result<(), ErrorCode> {
     const FILE: u8 = 10;
     if ruzt_ipc::send_until(slot(FILE), &IpcMessage::default(), 0) != Err(ErrorCode::InvalidCap) {
@@ -501,7 +509,7 @@ fn verify() -> Result<(), ErrorCode> {
     Ok(())
 }
 
-#[cfg(feature = "qemu-volume-test")]
+#[cfg(all(feature = "qemu-volume-test", not(feature = "qemu-sealed-volume-test")))]
 fn verify_volume() -> Result<(), ErrorCode> {
     const FILE: u8 = 10;
     const EDIT: u8 = 11;
@@ -630,7 +638,7 @@ fn verify_volume() -> Result<(), ErrorCode> {
     Ok(())
 }
 
-#[cfg(feature = "qemu-volume-test")]
+#[cfg(all(feature = "qemu-volume-test", not(feature = "qemu-sealed-volume-test")))]
 fn snapshot_generation(op: Op, cursor: u64) -> Result<Option<u64>, ErrorCode> {
     let mut request = Request::new(op);
     request.value = cursor;
@@ -650,7 +658,7 @@ fn snapshot_generation(op: Op, cursor: u64) -> Result<Option<u64>, ErrorCode> {
     }
 }
 
-#[cfg(feature = "qemu-volume-test")]
+#[cfg(all(feature = "qemu-volume-test", not(feature = "qemu-sealed-volume-test")))]
 fn verify_saved_document(lookup: &ruzt_fs_client::Reply) -> Result<(), ErrorCode> {
     const FILE: u8 = 10;
     let info = lookup.response.info.unwrap();
@@ -675,10 +683,202 @@ fn verify_saved_document(lookup: &ruzt_fs_client::Reply) -> Result<(), ErrorCode
 }
 
 /// Fixture only: prove the ordinary supervisor stops after one recovery.
-#[cfg(feature = "qemu-remount-test")]
+#[cfg(all(
+    feature = "qemu-remount-test",
+    not(feature = "qemu-sealed-volume-test")
+))]
 pub(super) fn stop_replacement() -> Result<(), ErrorCode> {
     let mut request = Request::new(Op::Info).message();
     request.label = ruzt_fs_protocol::TEST_EXIT;
     assert!(client().exchange(slot(REQUEST), request, None).is_err());
+    Ok(())
+}
+
+#[cfg(feature = "qemu-sealed-volume-test")]
+fn verify_sealed_volume() -> Result<(), ErrorCode> {
+    const PROJECT: u8 = 12;
+    const MEMO: u8 = 13;
+    const SIDE: u8 = 14;
+    const EDIT: u8 = 15;
+    let project = b"Private project";
+    let memo = b"private-memo.md";
+    let side = b"second-note.txt";
+    let found = client().call(
+        slot(ROOT),
+        named(Op::Lookup, project),
+        project,
+        Some(slot(PROJECT)),
+    )?;
+    if found.response.status == Status::NotFound {
+        let mut create = named(Op::Create, project);
+        create.kind = 2;
+        assert_eq!(
+            client()
+                .call(slot(ROOT), create, project, Some(slot(PROJECT)))?
+                .response
+                .status,
+            Status::Ok
+        );
+        for (name, file_slot) in [(memo.as_slice(), MEMO), (side.as_slice(), SIDE)] {
+            let mut create = named(Op::Create, name);
+            create.kind = 1;
+            assert_eq!(
+                client()
+                    .call(slot(PROJECT), create, name, Some(slot(file_slot)))?
+                    .response
+                    .status,
+                Status::Ok
+            );
+        }
+        assert_eq!(
+            client()
+                .call(slot(REQUEST), Request::new(Op::SnapshotRetain), b"", None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        let mut begin = Request::new(Op::Begin);
+        begin.expected_version = 1;
+        assert_eq!(
+            client()
+                .call(slot(MEMO), begin, b"", Some(slot(EDIT)))?
+                .response
+                .status,
+            Status::Ok
+        );
+        let mut write = Request::new(Op::Write);
+        write.count = 4096;
+        assert_eq!(
+            client()
+                .call(slot(EDIT), write, &[0x59; 4096], None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        write.value = 4096;
+        write.count = 4;
+        assert_eq!(
+            client()
+                .call(slot(EDIT), write, b"keep", None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        let info = client()
+            .call(slot(EDIT), Request::new(Op::Commit), b"", None)?
+            .response
+            .info
+            .unwrap();
+        assert_eq!((info.id.0, info.version, info.bytes), (3, 2, 4100));
+        assert_eq!(
+            client()
+                .call(slot(SIDE), begin, b"", Some(slot(EDIT)))?
+                .response
+                .status,
+            Status::Ok
+        );
+        write.value = 0;
+        write.count = 15;
+        assert_eq!(
+            client()
+                .call(slot(EDIT), write, b"private note #2", None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        let info = client()
+            .call(slot(EDIT), Request::new(Op::Commit), b"", None)?
+            .response
+            .info
+            .unwrap();
+        assert_eq!((info.id.0, info.version, info.bytes), (4, 2, 15));
+        super::write_line(
+            "rootsrv: two encrypted documents durably acknowledged through native filesystem RPC",
+        );
+        begin.expected_version = 2;
+        assert_eq!(
+            client()
+                .call(slot(MEMO), begin, b"", Some(slot(EDIT)))?
+                .response
+                .status,
+            Status::Ok
+        );
+        write.count = 4;
+        assert_eq!(
+            client()
+                .call(slot(EDIT), write, b"lose", None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        let mut arm = Request::new(Op::Info).message();
+        arm.label = ruzt_fs_protocol::TEST_CUT_BEFORE_ANCHOR;
+        assert_eq!(
+            client().exchange(slot(REQUEST), arm, None)?.response.status,
+            Status::Ok
+        );
+        assert!(client()
+            .call(slot(EDIT), Request::new(Op::Commit), b"", None)
+            .is_err());
+        let status = ruzt_ipc::wait_process(slot(STATUS))?;
+        assert_eq!((status.kind, status.code), (ruzt_abi::PROCESS_EXITED, 37));
+        super::write_line(
+            "rootsrv: no success for sealed commit whose external root was not published",
+        );
+    } else {
+        assert_eq!(found.response.status, Status::Ok);
+        for (name, file_slot, expected) in [
+            (memo.as_slice(), MEMO, (3, 2, 4100)),
+            (side.as_slice(), SIDE, (4, 2, 15)),
+        ] {
+            let info = client()
+                .call(
+                    slot(PROJECT),
+                    named(Op::Lookup, name),
+                    name,
+                    Some(slot(file_slot)),
+                )?
+                .response
+                .info
+                .unwrap();
+            assert_eq!((info.id.0, info.version, info.bytes), expected);
+        }
+        let mut read = Request::new(Op::Read);
+        read.count = 4096;
+        assert_eq!(
+            client().call(slot(MEMO), read, b"", None)?.response.count,
+            4096
+        );
+        let mut bytes = [0u8; 4096];
+        client().read_buffer(&mut bytes)?;
+        assert_eq!(bytes, [0x59u8; 4096]);
+        read.value = 4096;
+        read.count = 4;
+        assert_eq!(
+            client().call(slot(MEMO), read, b"", None)?.response.count,
+            4
+        );
+        client().read_buffer(&mut bytes[..4])?;
+        assert_eq!(&bytes[..4], b"keep");
+        read.value = 0;
+        read.count = 15;
+        assert_eq!(
+            client().call(slot(SIDE), read, b"", None)?.response.count,
+            15
+        );
+        client().read_buffer(&mut bytes[..15])?;
+        assert_eq!(&bytes[..15], b"private note #2");
+        assert_eq!(
+            client()
+                .call(slot(REQUEST), Request::new(Op::SnapshotNext), b"", None)?
+                .response
+                .status,
+            Status::Ok
+        );
+        let mut gen = [0u8; 8];
+        client().read_buffer(&mut gen)?;
+        assert_ne!(u64::from_le_bytes(gen), 0);
+        super::write_line("rootsrv: fresh guest reopened encrypted document hierarchy, versions and retained generation");
+    }
     Ok(())
 }

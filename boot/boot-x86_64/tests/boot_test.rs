@@ -4,6 +4,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+#[path = "support/sealed.rs"]
+mod sealed;
+
 #[path = "support/ivshmem.rs"]
 #[cfg(target_os = "linux")]
 mod ivshmem;
@@ -467,6 +470,7 @@ enum Services {
     FilesystemConsole,
     VolumeConsole,
     RecoverVolumeConsole,
+    SealedVolumeConsole,
     MountedVolume,
 }
 
@@ -939,6 +943,9 @@ fn build_firmware_image(
                 "--features",
                 "rootsrv/qemu-remount-test,filesrv/qemu-remount-test",
             ]),
+            Services::SealedVolumeConsole => build
+                .env("RUZT_SEALED_QEMU_RECOVERY", std::fs::read_to_string(temp.join("sealed-fixture-key.hex")).expect("fixture-only recovery material"))
+                .args(["--features", "rootsrv/qemu-sealed-volume-test,filesrv/qemu-sealed-volume-test"]),
             Services::VolumeConsole => build.args([
                 "--features",
                 "rootsrv/qemu-volume-test,filesrv/qemu-volume-test",
@@ -1326,4 +1333,108 @@ fn test_native_volume_reaps_failed_peers_and_remounts_without_replay() {
     assert_eq!(store.read(doc, 0, &mut out).unwrap(), (4100, 3));
     assert_eq!(out[..4096], [0x51; 4096]);
     assert_eq!(&out[4096..], b"back");
+}
+
+#[test]
+fn test_sealed_native_hierarchy_reopens_across_guests_without_accepting_unpublished_tree() {
+    let temp = tempfile::tempdir().unwrap();
+    let image = temp.path().join("disposable-sealed.img");
+    let materials = sealed::provision(&image);
+    std::fs::write(
+        temp.path().join("sealed-fixture-key.hex"),
+        sealed::hex(&materials),
+    )
+    .unwrap();
+    let boot = build_image(
+        temp.path(),
+        "qemu-rootsrv-test",
+        Services::SealedVolumeConsole,
+    );
+    let drive = format!(
+        "if=none,id=native,format=raw,cache=writeback,file={}",
+        image.display()
+    );
+    let devices = [
+        "-machine",
+        "q35",
+        "-cpu",
+        "max",
+        "-device",
+        "intel-iommu,caching-mode=on,intremap=on",
+        "-drive",
+        &drive,
+        "-device",
+        "virtio-blk-pci,drive=native,addr=5,disable-legacy=on,iommu_platform=on",
+    ];
+    {
+        let log = temp.path().join("sealed-cut.log");
+        let mut guest = launch_guest(Command::new("qemu-system-x86_64"), &boot, &log, &devices);
+        let marker = "rootsrv: no success for sealed commit whose external root was not published";
+        let text = wait_for_serial(
+            &mut guest.child,
+            &log,
+            marker,
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        assert_markers(&text,&[
+            "filesrv: encrypted native volume mounted with disposable QEMU trust fixture",
+            "rootsrv: two encrypted documents durably acknowledged through native filesystem RPC",
+            "filesrv: sealed checkpoint flushed; fixture interrupted before external publication",
+            marker,
+        ]);
+        assert!(!text.contains("filesrv: volatile native filesystem ready"));
+        guest
+            .child
+            .kill()
+            .expect("terminate disposable QEMU without graceful shutdown");
+        assert!(!guest.child.wait().unwrap().success());
+    }
+    sealed::verify(&image, &materials);
+    let committed = std::fs::read(&image).unwrap();
+    {
+        let log = temp.path().join("sealed-reboot.log");
+        let mut guest = start_guest_with_devices(&boot, &log, &devices);
+        let marker="rootsrv: fresh guest reopened encrypted document hierarchy, versions and retained generation";
+        wait_for_serial(
+            &mut guest.child,
+            &log,
+            marker,
+            Instant::now() + BOOT_TIMEOUT,
+        );
+    }
+    assert_eq!(std::fs::read(&image).unwrap(), committed);
+    // Authenticate an expected keyring, not merely ciphertext on the disk.
+    let mut damaged = committed;
+    let keyring = (sealed::PHYSICAL_BLOCKS - 2) as usize * 4096;
+    damaged[keyring + 33] ^= 0x20;
+    std::fs::write(&image, &damaged).unwrap();
+    {
+        let log = temp.path().join("sealed-rejected.log");
+        let mut guest = start_guest_with_devices(&boot, &log, &devices);
+        let marker = "rootsrv: sealed fixture refused startup; no root granted";
+        let serial = wait_for_serial(
+            &mut guest.child,
+            &log,
+            marker,
+            Instant::now() + BOOT_TIMEOUT,
+        );
+        assert_markers(
+            &serial,
+            &[
+                "filesrv: sealed volume authentication/provisioning failed; no fallback",
+                marker,
+            ],
+        );
+        assert!(!serial.contains("mounted unencrypted"));
+        assert!(!serial.contains("volatile native filesystem ready"));
+        assert!(!serial.contains("native development volume ready"));
+        monitor(&mut guest.child, "sendkey spc");
+        wait_for_serial(
+            &mut guest.child,
+            &log,
+            "rootsrv: Space key received",
+            Instant::now() + ACTION_TIMEOUT,
+        );
+    }
+    assert_eq!(std::fs::read(image).unwrap(), damaged);
 }

@@ -2,16 +2,23 @@
 //! path is available in the guest. The supervisor delegates one block session.
 use ruzt_abi::{block, ErrorCode, IpcMessage, WAIT_MESSAGE};
 use ruzt_fs::MemoryStore;
-use ruzt_volume::{Block, Device, Volume};
+#[cfg(not(feature = "qemu-sealed-volume-test"))]
+use ruzt_volume::Volume;
+use ruzt_volume::{Block, Device};
+#[cfg(feature = "qemu-sealed-volume-test")]
+mod sealed_fixture;
 
 const SEND: u64 = 7;
 const RECV: u64 = 8;
 const FRAME: u64 = 9;
+#[derive(Clone, Copy)]
 pub struct Disk(u64);
 #[cfg(feature = "qemu-volume-test")]
 use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "qemu-volume-test")]
 pub static CUT_AFTER_FLUSH: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "qemu-sealed-volume-test")]
+pub static CUT_SEALED_BARRIERS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 fn exchange(request: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
     let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(block::RPC_TIMEOUT_NS);
@@ -49,6 +56,16 @@ impl Device for Disk {
     }
     fn flush(&mut self) -> Result<(), ErrorCode> {
         operation(block::FLUSH, 0)?;
+        #[cfg(feature = "qemu-sealed-volume-test")]
+        if CUT_SEALED_BARRIERS
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            == Ok(1)
+        {
+            ruzt_runtime::debug_print(format_args!(
+                "filesrv: sealed checkpoint flushed; fixture interrupted before external publication\n"
+            ));
+            ruzt_runtime::syscall::exit(37);
+        }
         #[cfg(feature = "qemu-volume-test")]
         if CUT_AFTER_FLUSH.load(Ordering::Relaxed) {
             // Stop this service before the checkpoint write. The host boots a
@@ -78,7 +95,25 @@ impl Device for Disk {
     }
 }
 
-pub struct Mounted(pub Volume<Disk>);
+#[cfg(not(feature = "qemu-sealed-volume-test"))]
+pub struct Mounted(Volume<Disk>);
+#[cfg(feature = "qemu-sealed-volume-test")]
+pub struct Mounted(sealed_fixture::FixtureVolume);
+
+#[cfg(not(feature = "qemu-sealed-volume-test"))]
+fn classify(error: ruzt_volume::Error<ErrorCode>) -> ruzt_fs_protocol::Status {
+    use ruzt_fs_protocol::Status;
+    use ruzt_volume::Error;
+    match error {
+        Error::Full => Status::NoSpace,
+        Error::Memory => Status::NoMemory,
+        Error::NotFound => Status::NotFound,
+        Error::Dirty => Status::Conflict,
+        _ => ruzt_runtime::syscall::exit(24),
+    }
+}
+#[cfg(feature = "qemu-sealed-volume-test")]
+use sealed_fixture::classify;
 impl Mounted {
     /// Snapshot operations require a clean durable generation. Operational
     /// failures with an uncertain write are never reported as success.
@@ -87,20 +122,10 @@ impl Mounted {
         request: ruzt_fs_protocol::Request,
     ) -> Result<ruzt_fs_protocol::Response, ruzt_fs_protocol::Status> {
         use ruzt_fs_protocol::{Operation, Response, Status};
-        use ruzt_volume::Error;
-        let classify = |error| match error {
-            Error::Full => Status::NoSpace,
-            Error::Memory => Status::NoMemory,
-            Error::NotFound => Status::NotFound,
-            Error::Dirty => Status::Conflict,
-            // Do not reuse an uncertain volume or acknowledge its mutation.
-            _ => ruzt_runtime::syscall::exit(24),
-        };
         let generation = match request.operation {
             Operation::SnapshotRetain => self.0.snapshot().map_err(classify)?,
             Operation::SnapshotNext => self
-                .0
-                .snapshots()
+                .snapshots()?
                 .find(|g| *g > request.value)
                 .ok_or(Status::End)?,
             Operation::SnapshotRelease => {
@@ -115,6 +140,17 @@ impl Mounted {
             .map_err(|_| Status::BadRequest)?;
         Ok(Response::status(Status::Ok))
     }
+    fn snapshots(&self) -> Result<impl Iterator<Item = u64> + '_, ruzt_fs_protocol::Status> {
+        #[cfg(not(feature = "qemu-sealed-volume-test"))]
+        return Ok(self.0.snapshots());
+        #[cfg(feature = "qemu-sealed-volume-test")]
+        self.0.snapshots().map_err(classify)
+    }
+
+    pub fn save(&mut self) -> Result<(), ()> {
+        self.0.save().map_err(|_| ())
+    }
+
     pub fn open() -> Self {
         let mut grant = IpcMessage::default();
         ruzt_ipc::recv_with_caps(super::REQUEST, &mut grant, SEND, 3)
@@ -128,26 +164,31 @@ impl Mounted {
         let sectors = u64::from_le_bytes(geometry.data[..8].try_into().unwrap());
         assert_eq!(geometry, block::geometry(sectors, false, true));
         assert_eq!(sectors % 8, 0);
-        let volume = match Volume::mount(Disk(sectors / 8)) {
-            Ok(volume) => volume,
-            Err(ruzt_volume::Error::Corrupt | ruzt_volume::Error::TooSmall) => {
-                // A failed mount is never authorization to initialize or repair.
-                ruzt_runtime::debug_print(format_args!(
-                    "filesrv: invalid native volume refused without modifying media\n"
-                ));
-                ruzt_runtime::syscall::exit(26);
-            }
-            Err(error) => {
-                ruzt_runtime::debug_print(format_args!(
-                    "filesrv: native volume mount failed: {error:?}\n"
-                ));
-                ruzt_runtime::syscall::exit(26);
-            }
-        };
-        ruzt_runtime::debug_print(format_args!(
-            "filesrv: mounted unencrypted RuztFS v0 development volume\n"
-        ));
-        Self(volume)
+        #[cfg(feature = "qemu-sealed-volume-test")]
+        return Self(sealed_fixture::mount(Disk(sectors / 8)));
+        #[cfg(not(feature = "qemu-sealed-volume-test"))]
+        {
+            let volume = match Volume::mount(Disk(sectors / 8)) {
+                Ok(volume) => volume,
+                Err(ruzt_volume::Error::Corrupt | ruzt_volume::Error::TooSmall) => {
+                    // A failed mount is never authorization to initialize or repair.
+                    ruzt_runtime::debug_print(format_args!(
+                        "filesrv: invalid native volume refused without modifying media\n"
+                    ));
+                    ruzt_runtime::syscall::exit(26);
+                }
+                Err(error) => {
+                    ruzt_runtime::debug_print(format_args!(
+                        "filesrv: native volume mount failed: {error:?}\n"
+                    ));
+                    ruzt_runtime::syscall::exit(26);
+                }
+            };
+            ruzt_runtime::debug_print(format_args!(
+                "filesrv: mounted unencrypted RuztFS v0 development volume\n"
+            ));
+            Self(volume)
+        }
     }
 }
 impl core::ops::Deref for Mounted {

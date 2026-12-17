@@ -93,6 +93,14 @@ fn main() -> ! {
             }
             continue;
         }
+        #[cfg(feature = "qemu-sealed-volume-test")]
+        if message.sender_badge == 0 && message.label == ruzt_fs_protocol::TEST_CUT_BEFORE_ANCHOR {
+            disk::CUT_SEALED_BARRIERS.store(2, core::sync::atomic::Ordering::Relaxed);
+            discard(FRAME);
+            let _ = reply(Response::status(Status::Ok), None);
+            discard(REPLY);
+            continue;
+        }
         #[cfg(feature = "qemu-volume-test")]
         if message.sender_badge == 0 && message.label == ruzt_fs_protocol::TEST_CUT_AFTER_FLUSH {
             disk::CUT_AFTER_FLUSH.store(true, core::sync::atomic::Ordering::Relaxed);
@@ -150,7 +158,7 @@ fn main() -> ! {
                 // The service processes requests serially. On an uncertain
                 // write, discard the session before exposing any dirty state.
                 #[cfg(feature = "dev-volume")]
-                if service.store.0.save().is_err() {
+                if service.store.save().is_err() {
                     ruzt_runtime::syscall::exit(24);
                 }
                 let sent = reply(

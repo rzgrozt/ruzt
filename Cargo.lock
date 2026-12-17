@@ -142,8 +142,12 @@ dependencies = [
  "bootloader",
  "bootloader-boot-config",
  "libc",
+ "rand_core 0.9.5",
  "ruzt-image",
+ "ruzt-seal",
+ "ruzt-volume",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -390,7 +394,9 @@ dependencies = [
  "ruzt-fs-protocol",
  "ruzt-ipc",
  "ruzt-runtime",
+ "ruzt-seal",
  "ruzt-volume",
+ "zeroize",
 ]
 
 [[package]]
