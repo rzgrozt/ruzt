@@ -22,8 +22,8 @@ pub const PRESENT: u64 = 4;
 pub const RESULT: u64 = 5;
 /// Width, height in two little-endian u32s.
 pub const GEOMETRY_RESULT: u64 = 6;
-/// Test-only request to exit without a reply, absent from production builds.
-pub const TEST_EXIT: u64 = 7;
+/// Test-only request to stall, then exit without a reply; absent from production builds.
+pub const TEST_STALL_THEN_EXIT: u64 = 7;
 
 /// A screen rectangle, in pixels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

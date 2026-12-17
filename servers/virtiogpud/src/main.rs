@@ -67,7 +67,15 @@ fn main() -> ! {
         ruzt_ipc::recv_with_caps(display::REQUEST, &mut m, SHARED, u8::from(!attached))
             .expect("receive display request");
         #[cfg(feature = "qemu-restart-test")]
-        if m.label == display::TEST_EXIT && m.length == 0 && m.flags == 0 && m.cap_count == 0 {
+        if m.label == display::TEST_STALL_THEN_EXIT
+            && m.length == 0
+            && m.flags == 0
+            && m.cap_count == 0
+        {
+            let end = syscall::monotonic_ns()
+                .expect("test stall clock")
+                .saturating_add(1_000_000_000);
+            syscall::sleep_until(end).expect("test driver stall");
             syscall::exit(23);
         }
         let no_operands = m.length == 0 && m.flags == 0 && m.cap_count == 0;

@@ -37,7 +37,11 @@ consumer; do not hand the raw endpoints to multiple unrelated applications.
    that a human has seen a frame or guarantee a particular refresh rate.
 
 A malformed completion, transport error or IRQ deadline stops the driver.
-After a closed endpoint, wait for process exit, revoke descendants, allocate
+The supervisor bounds the entire request (send and reply share one monotonic
+deadline). A timeout does not prove exit, or whether a submitted batch reached
+the display. It poisons this client session; do not retry or touch the staging
+page. Recovery polls kernel process status and returns `WouldBlock` if the
+old instance is still alive. Once its exit is confirmed, revoke descendants, allocate
 new endpoints, start the replacement and grant the staging frame again. Query
 the mode and redraw the entire intended scene. Do not equate a new service
 with the old one's resource or assume an incomplete frame was presented.
@@ -57,6 +61,7 @@ The Q35 fixture keeps the firmware VGA console separate from the VirtIO GPU.
 It uses QEMU's named display head for the two pixel captures, not serial
 messages or a screenshot of the boot VGA tile. On the replacement it checks
 the previous endpoint no longer works and old pixels do not remain in the new
-scanout. The fixture-only driver exit command is absent from production builds.
+scanout. It also exercises a stalled live driver, an expired RPC, unchanged
+staging data and refusal to reclaim the live device. The fixture-only driver exit command is absent from production builds.
 
 Protocol reference: [VirtIO 1.2, §5.7 GPU device](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).

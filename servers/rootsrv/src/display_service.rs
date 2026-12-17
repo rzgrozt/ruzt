@@ -13,6 +13,7 @@ const STATUS: u8 = 3;
 const MEMORY: u8 = 4;
 const DEVICE: u8 = 5;
 const FRAME: u8 = 6;
+const RPC_TIMEOUT_NS: u64 = 6_000_000_000;
 
 fn slot(index: u8) -> u64 {
     cptr_path(&[TABLE, index]).unwrap()
@@ -21,6 +22,7 @@ fn slot(index: u8) -> u64 {
 pub(super) struct Display {
     width: u32,
     height: u32,
+    lost: Option<ErrorCode>,
 }
 pub(super) fn start() -> Result<Option<Display>, ErrorCode> {
     let Some(address) = super::pci_service::find(0x1050_1af4)? else {
@@ -35,6 +37,7 @@ pub(super) fn start() -> Result<Option<Display>, ErrorCode> {
     let mut display = Display {
         width: 0,
         height: 0,
+        lost: None,
     };
     display.spawn()?;
     Ok(Some(display))
@@ -70,7 +73,8 @@ impl Display {
             ruzt_ipc::delete(slot(REQUEST))?;
             return Err(e);
         }
-        let geometry = exchange(&IpcMessage {
+        self.lost = None;
+        let geometry = self.exchange(&IpcMessage {
             label: display::GEOMETRY,
             ..Default::default()
         })?;
@@ -96,7 +100,7 @@ impl Display {
             rights: CapRights::READ,
             badge: 0,
         };
-        verify(exchange(&attach)?)
+        verify(self.exchange(&attach)?)
     }
 
     pub(super) fn geometry(&self) -> (u32, u32) {
@@ -104,6 +108,7 @@ impl Display {
     }
 
     pub(super) fn stage(&mut self, r: display::Region, bgrx: &[u8]) -> Result<(), ErrorCode> {
+        self.check_session()?;
         if r.bytes() != Some(bgrx.len())
             || r.x.checked_add(r.width).is_none_or(|v| v > self.width)
             || r.y.checked_add(r.height).is_none_or(|v| v > self.height)
@@ -111,19 +116,40 @@ impl Display {
             return Err(ErrorCode::BadMessage);
         }
         ruzt_ipc::write_frame(slot(FRAME), 0, bgrx)?;
-        verify(exchange(&r.message())?)
+        verify(self.exchange(&r.message())?)
     }
     pub(super) fn present(&mut self) -> Result<(), ErrorCode> {
-        verify(exchange(&IpcMessage {
+        verify(self.exchange(&IpcMessage {
             label: display::PRESENT,
             ..Default::default()
         })?)
     }
 
-    /// Only call after a closed endpoint (NotFound). Do not retry a partially
-    /// composed batch: the replacement has a new resource and blank backing.
+    fn check_session(&self) -> Result<(), ErrorCode> {
+        self.lost.map_or(Ok(()), Err)
+    }
+
+    fn exchange(&mut self, req: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
+        self.exchange_for(req, RPC_TIMEOUT_NS)
+    }
+
+    fn exchange_for(&mut self, req: &IpcMessage, budget_ns: u64) -> Result<IpcMessage, ErrorCode> {
+        self.check_session()?;
+        let deadline = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(budget_ns);
+        let response = exchange_until(req, deadline);
+        if let Err(error) = response {
+            // Fail closed. In particular, a delivered WRITE may still refer to
+            // our staging frame. Do not overwrite that frame or consume a later
+            // reply as a different command's acknowledgement.
+            self.lost = Some(error);
+        }
+        response
+    }
+
+    /// An uncertain batch is never replayed. A timeout is not evidence the
+    /// old driver exited: return WouldBlock until the kernel reports status.
     pub(super) fn recover(&mut self) -> Result<(), ErrorCode> {
-        ruzt_ipc::wait_process(slot(STATUS))?;
+        ruzt_ipc::poll_process(slot(STATUS))?;
         for i in [DEVICE, MEMORY, FRAME] {
             ruzt_ipc::revoke(slot(i))?;
         }
@@ -134,11 +160,14 @@ impl Display {
     }
 }
 
-fn exchange(req: &IpcMessage) -> Result<IpcMessage, ErrorCode> {
-    ruzt_ipc::send(slot(REQUEST), req)?;
-    let mut reply = IpcMessage::default();
-    ruzt_ipc::recv(slot(REPLY), &mut reply)?;
-    Ok(reply)
+fn exchange_until(req: &IpcMessage, deadline: u64) -> Result<IpcMessage, ErrorCode> {
+    ruzt_ipc::send_until(slot(REQUEST), req, deadline)?;
+    let event = ruzt_ipc::wait_any_until(&[slot(REPLY), slot(STATUS)], deadline)?;
+    match event.kind {
+        ruzt_abi::WAIT_MESSAGE => Ok(event.message),
+        ruzt_abi::WAIT_ENDPOINT_CLOSED | ruzt_abi::WAIT_PROCESS_EXITED => Err(ErrorCode::NotFound),
+        _ => Err(ErrorCode::BadMessage),
+    }
 }
 fn verify(reply: IpcMessage) -> Result<(), ErrorCode> {
     if reply == display::result(true) {
@@ -181,12 +210,27 @@ pub(super) fn verify_gpu() -> Result<(), ErrorCode> {
     // A response to GEOMETRY does not by itself prove a visible scanout: the
     // host checks a pixel on the named GPU head after the second presentation.
     assert_eq!(
-        exchange(&IpcMessage {
-            label: display::TEST_EXIT,
-            ..Default::default()
-        }),
-        Err(ErrorCode::NotFound)
+        gpu.exchange_for(
+            &IpcMessage {
+                label: display::TEST_STALL_THEN_EXIT,
+                ..Default::default()
+            },
+            100_000_000
+        ),
+        Err(ErrorCode::TimedOut)
     );
+    assert_eq!(gpu.recover(), Err(ErrorCode::WouldBlock));
+    assert_eq!(gpu.stage(r, &[0; 16 * 16 * 4]), Err(ErrorCode::TimedOut));
+    let mut first_pixel = [0; 4];
+    ruzt_ipc::read_frame(slot(FRAME), 0, &mut first_pixel)?;
+    assert_eq!(first_pixel, [0x45, 0x67, 0xa4, 0]);
+    super::write_line(
+        "rootsrv: GPU deadline preserved the staging frame while the driver remained live",
+    );
+    let end = ruzt_runtime::syscall::monotonic_ns()?.saturating_add(RPC_TIMEOUT_NS);
+    let status = ruzt_ipc::wait_any_until(&[slot(STATUS)], end)?;
+    assert_eq!(status.kind, ruzt_abi::WAIT_PROCESS_EXITED);
+    assert_eq!(ruzt_ipc::poll_process(slot(STATUS))?.code, 23);
     ruzt_ipc::mint(slot(REQUEST), slot(7), CapRights::WRITE, 0)?;
     gpu.recover()?;
     assert_eq!(
