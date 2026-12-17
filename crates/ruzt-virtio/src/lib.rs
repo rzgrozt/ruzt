@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod block;
+pub mod input;
 pub mod pci;
 pub mod transport;
 pub mod gpu;
