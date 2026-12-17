@@ -157,3 +157,14 @@ file identity and retained snapshot intact.
 ```sh
 cargo test --locked -p boot-x86_64 --test boot_test tpm_volume::remount::test_tpm_remount_reauthenticates_and_reads_back_ambiguous_success -- --ignored --exact
 ```
+
+A strict launcher must also reauthorize the public enrollment descriptor
+before giving a fresh read-only descriptor frame to each replacement worker.
+A deployment can pin its provisioning authority's public key in the verified
+boot capsule, then verify a detached enrollment signature over the actual
+volume, keyring, seed handle, NV index and enrolled TPM policy. The
+descriptor must arrive independently of the operator credential and the
+archive measured by its own policy. Neither firmware measurements nor TPM
+access alone authenticate a new descriptor. The BIOS live-remount fixture
+uses explicitly test-provisioned PCR9 with disposable credentials; it does
+not implement a signed enrollment delivery or operator login flow.
