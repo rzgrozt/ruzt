@@ -16,7 +16,7 @@ indirect branch tracking and user shadow stacks from the host CPU. An omitted
 or unsupported hardware test is not a pass. Use `--tpm` for virtual TPM
 transport, measured BIOS boot, two-factor unlock, explicit offline recovery
 at the trust boundary, and native encrypted filesystem commit/reboot/rollback
-tests. It requires swtpm, tpm2-tools and OVMF. These fixtures use a disposable
+tests. It requires swtpm, tpm2-tools, GNU strip and OVMF. These fixtures use a disposable
 TPM and temporary disk images, never a physical TPM or real disk. BIOS PCR9
 fixtures do not establish signed UEFI PCR4/7/9 storage readiness. See
 [authenticated UEFI](authenticated-uefi.md) for the separate firmware and

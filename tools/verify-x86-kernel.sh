@@ -13,6 +13,19 @@ while (( $# )); do
   shift
 done
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+# Fail before expensive builds when an explicitly requested backend is absent.
+if (( tpm )); then
+  required=(swtpm strip tpm2_changeauth tpm2_create tpm2_createpolicy
+    tpm2_createprimary tpm2_evictcontrol tpm2_flushcontext tpm2_getrandom
+    tpm2_load tpm2_nvdefine tpm2_nvread tpm2_nvwrite tpm2_pcrextend
+    tpm2_pcrread tpm2_policypcr tpm2_startauthsession)
+  for dependency in "${required[@]}"; do
+    command -v "$dependency" >/dev/null || {
+      printf 'Missing optional TPM fixture dependency: %s\n' "$dependency" >&2
+      exit 2
+    }
+  done
+fi
 # Bootloader's nested cargo install runs outside this checkout. Do not let it
 # fall back to a different default toolchain in that directory.
 pinned="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
@@ -62,12 +75,6 @@ cargo test --locked -p boot-x86_64 --test trust_test -- --nocapture
 
 if (( tpm )); then
   printf '\n== Optional TPM: measured Q35 boots, private unlock and encrypted storage ==\n'
-  for dependency in swtpm tpm2_pcrextend tpm2_createpolicy; do
-    command -v "$dependency" >/dev/null || {
-      echo "Missing optional TPM fixture dependency: $dependency" >&2
-      exit 1
-    }
-  done
   cargo test --locked -p boot-x86_64 --test trust_test -- --ignored --nocapture --test-threads=1
   cargo test --locked -p boot-x86_64 --test boot_test -- test_real_tpm_ \
     --ignored --nocapture --test-threads=1
